@@ -225,8 +225,12 @@ async def _run_turn(ws: WebSocket, msg: dict, state: dict) -> None:
         return
 
     verses = await asyncio.to_thread(retriever.search, query, mode, state)
+    # An illustration must earn its place against the question, as the weakest
+    # retrieved verse did. A lesson's verses are not scored, so it is exempt.
+    lesson = mode == "TEACH" and verses and verses[0]["score"] == 1.0
     verses += await asyncio.to_thread(
-        crossref.expand, [v["verse_id"] for v in verses]
+        crossref.expand, [v["verse_id"] for v in verses], 2,
+        None if lesson else query, min((v["score"] for v in verses), default=0.0)
     )
     await ws.send_json({"type": "verses", "items": verses})
 

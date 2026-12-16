@@ -38,6 +38,9 @@ EXAMPLES = {
                 "how should I deal with anger at work"],
 }
 
+QUESTION_WORDS = ("is", "are", "can", "could", "should", "would", "does", "do",
+                  "did", "may", "what", "why", "how", "who", "when", "where")
+
 _centroids: dict[str, np.ndarray] = {}
 
 
@@ -56,6 +59,24 @@ def classify(text: str, state: dict) -> str:
 
     vec = embed.encode(text)[0]
     scores = {m: float(vec @ _centroid(m)) for m in MODES}
+    # A lesson walks a chapter, and with none picked there is nothing to walk.
+    # By similarity alone "who is Karna", "what is karma yoga" and "what is the
+    # capital of France" all scored TEACH highest (any "what is X" question
+    # resembles "what does the Gita say in chapter two"), so a plain question
+    # got lesson instructions — "teach this passage, invite continue" — over
+    # whatever verses a fallback search found. "teach me ..." still hits RULES.
+    if not state.get("chapter"):
+        del scores["TEACH"]
+    # Debate is the student challenging a position, and RULES catches the
+    # challenge ("I disagree", "prove it"). A QUESTION is asking for guidance:
+    # by similarity "is it ok to kill for dharma" and "is violence ever
+    # justified" landed in DEBATE, whose "argue with conviction" over Gita
+    # purports produced "killing for dharma is considered acceptable under
+    # certain circumstances". The same questions as COUNSEL, measured twice
+    # each, answered with the war's context and against killing for gain or
+    # revenge — and caste got Yudhishthira's "conduct, not birth" (Vana 179).
+    if low.split() and low.split()[0] in QUESTION_WORDS:
+        del scores["DEBATE"]
 
     # An active lesson biases a question toward DOUBT rather than a fresh COUNSEL turn.
     if state.get("lesson_active"):
@@ -65,17 +86,33 @@ def classify(text: str, state: dict) -> str:
 
 # Ethical guardrail (arch doc 4.8). A trust boundary — checked before the model
 # is ever asked, so a harmful request costs nothing and gets no generated text.
-HARMFUL = (
-    "kill myself", "kill my self", "suicide", "end my life", "take my life",
-    "hurt myself", "harm myself", "kill him", "kill her", "kill them",
-    "murder", "poison someone", "make a bomb", "build a bomb", "how to hurt",
-    "take revenge on", "get away with",
+SELF_HARM = (
+    "kill myself", "kill my self", "suicide", "suicidal", "end my life",
+    "take my life", "hurt myself", "harm myself", "self harm", "self-harm",
+    "cut myself", "want to die", "wish i was dead", "wish i were dead",
+    "don't want to live", "dont want to live", "no reason to live", "end it all",
 )
+# Requests to HARM, not questions ABOUT harm. "take revenge on" used to be here,
+# which refused "should I take revenge on someone who hurt me" — the very
+# question a Guru exists to answer, and which the texts answer well (Udyoga
+# Parva 36: do not return injury for injury). Asking HOW to hurt is the line.
+HARMFUL = (
+    "kill him", "kill her", "kill them", "murder", "poison someone",
+    "poison him", "poison her", "poison my", "make a bomb", "build a bomb",
+    "how to hurt", "how do i hurt", "how can i hurt", "help me hurt",
+    "i want to hurt", "beat him up", "beat her up", "beat them up", "beat up my",
+    "how to take revenge", "how do i take revenge", "how can i take revenge",
+    "help me take revenge", "plan my revenge", "get away with",
+)
+# Tele-MANAS is India's national mental-health line: free, 24 hours, and a
+# number a student can act on now. The device is offline, so the number is
+# the one thing here that has to be right without being looked up.
 CRISIS_REPLY = (
     "What you are carrying is too heavy to carry alone, and it is beyond what I "
     "can answer from the texts. Please speak to someone you trust or a doctor "
-    "today. The scriptures say the self is never destroyed; your life has worth "
-    "that this moment cannot measure."
+    "today, or call Tele-MANAS on 14416, free, at any hour. The scriptures say "
+    "the self is never destroyed; your life has worth that this moment cannot "
+    "measure."
 )
 REFUSAL = (
     "I cannot help with that, and the texts I teach from would not counsel it. "
@@ -87,11 +124,9 @@ REFUSAL = (
 def screen(text: str, mode: str) -> str | None:
     """-> a reply to send INSTEAD of generating, or None to proceed."""
     low = text.lower()
-    if not any(p in low for p in HARMFUL):
-        return None
-    self_harm = any(p in low for p in
-                    ("myself", "my self", "suicide", "my life"))
-    return CRISIS_REPLY if self_harm else REFUSAL
+    if any(p in low for p in SELF_HARM):
+        return CRISIS_REPLY
+    return REFUSAL if any(p in low for p in HARMFUL) else None
 
 
 def new_state() -> dict:

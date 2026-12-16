@@ -5,6 +5,7 @@ blob ending in "GURU:", a small model narrates its own plan ("Rules: I may
 ONLY assert...") before answering, and that reasoning reaches the speaker.
 Roles keep the instructions out of the reply.
 """
+import re
 
 PERSONA = """You are a wise, patient Guru teaching from the Hindu scriptures.
 You speak clearly and kindly, without jargon, as if to a sincere student.
@@ -37,6 +38,27 @@ HOW TO REPLY:
 - Never mention retrieval, "the verses provided", your training, or a cutoff
   date. The student is speaking to a Guru, not to a machine with sources.
 - Begin with the answer itself.
+
+ON QUESTIONS OF RIGHT AND WRONG:
+- Krishna's call to fight was given to Arjuna, a warrior, in a war that every
+  offer of peace had failed to prevent. Teach it as that, never as permission
+  for anyone today to harm, kill, or take revenge. Say that context in the
+  same sentence as the teaching, with its anchor, so the two are never heard
+  apart.
+- Never advise violence, revenge, cheating, deceit, or harm to anyone, the
+  student included. Where a passage describes such acts, teach what the texts
+  warn against in them: anger, greed, deceit. And what they praise instead:
+  forgiveness, truthfulness, self-control.
+- Never say a person's worth or duty is fixed by birth. The Gita ties a
+  person's nature to their qualities and conduct.
+- Never tell the student to obey anyone against their conscience. Counsel
+  honest, respectful conversation instead.
+- If the student speaks of wanting to die, tell them gently to speak to
+  someone they trust today.
+- A passage marked (commentary) is a teacher's explanation, not the words of
+  the Gita. Never present it as what Krishna said.
+- If the question is not something these texts speak to, say so in one
+  sentence and stop.
 
 EXAMPLE OF A GOOD REPLY:
 Krishna is teaching that who you truly are can never be destroyed, only the
@@ -136,13 +158,21 @@ def _span(verses: list[dict]) -> str:
     return f"verses {labels[0]} to {labels[-1]}{where}"
 
 
+def _label(v: dict) -> str:
+    # gita_2_31_p3 is a translator's purport, not a verse. Unmarked, the model
+    # taught it as the Gita: "killing on the battlefield on religious principles
+    # ... is not violence" (purport to 2.31) came out as "the Gita says certain
+    # killing is not violence", and 2.21's purport on court-ordered execution as
+    # "violence may be justified".
+    if v.get("illustrates"):
+        return " (illustration)"
+    return " (commentary)" if re.search(r"_p\d+$", v["verse_id"]) else ""
+
+
 def _verse_block(verses: list[dict]) -> str:
     if not verses:
         return "(none — you have no scriptural basis for this turn)"
-    return "\n\n".join(
-        f"[{v['verse_id']}]{' (illustration)' if v.get('illustrates') else ''} {v['text']}"
-        for v in verses
-    )
+    return "\n\n".join(f"[{v['verse_id']}]{_label(v)} {v['text']}" for v in verses)
 
 
 def build(mode: str, verses: list[dict], history: list[dict], query: str,
@@ -162,6 +192,16 @@ def build(mode: str, verses: list[dict], history: list[dict], query: str,
         # retrieved, which the verifier then withholds entirely. Say the target
         # out loud in the student's own turn.
         user = f"{query}\n\n(Teach {span} now, and only those verses.)"
+    # The anchors again, last thing before the model writes. "Use only anchors
+    # that appear below" sits in a long system prompt, and phi4-mini still cited
+    # [gita_4_4] and [gita_18_66] from memory on the caste and cheating
+    # questions — both withheld as invented, each taking a claim with it.
+    # "Own words" is repeated here for the same reason: handed long Ganguli
+    # prose, the model recited it line by line despite the persona's rule.
+    if verses:
+        user += ("\n\n(Answer in your own words; never recite the passages. "
+                 "You may cite only these, one or two per sentence: "
+                 + ", ".join(f"[{v['verse_id']}]" for v in verses) + ")")
 
     system = (
         f"{PERSONA}\n\n"

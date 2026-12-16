@@ -144,6 +144,24 @@ def _is_conversational(sentence: str) -> bool:
     return False
 
 
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9']+", text.lower())
+
+
+def echoes(sentence: str, passages: list[str]) -> bool:
+    """Is this sentence recited from a passage rather than taught from it?"""
+    words, n = _words(sentence), config.ECHO_RUN
+    if len(words) < 4:
+        return False
+    for p in passages:
+        blob = " " + " ".join(_words(p)) + " "
+        if f" {' '.join(words)} " in blob or any(
+                f" {' '.join(words[i:i + n])} " in blob
+                for i in range(len(words) - n + 1)):
+            return True
+    return False
+
+
 def check(sentence: str, verses: list[dict]) -> dict:
     """-> {ok, cited_ids, reason}  (contract: arch doc 8)"""
     known = {v["verse_id"]: v["text"] for v in verses}
@@ -158,11 +176,26 @@ def check(sentence: str, verses: list[dict]) -> dict:
     if invented:
         return {"ok": False, "cited_ids": [], "reason": f"invented anchor {invented}"}
 
+    if len(set(valid)) > config.MAX_ANCHORS_PER_SENTENCE:
+        return {"ok": False, "cited_ids": [],
+                "reason": f"cites {len(set(valid))} verses for one claim"}
+
     bare = strip_anchors(sentence)
     if not bare:
         return {"ok": True, "cited_ids": valid, "reason": "empty"}
 
-    if _is_conversational(bare):
+    # Before the conversational exemption, not after: recited Ganguli is often
+    # short and names nothing scriptural — "Quarrel not with friends." — and
+    # was spoken as connective tissue once its longer neighbours were withheld.
+    if echoes(bare, list(known.values())):
+        return {"ok": False, "cited_ids": [], "reason": "recites the passage"}
+
+    # A sentence carrying an anchor is claiming the verse says it, so it is not
+    # connective tissue however short it is. It was: "The capital of France is
+    # Paris [gita_11_38]" is under 60 chars and names no scriptural term, so it
+    # was waved through and spoken with a citation at cosine 0.49. Questions
+    # stay exempt, since a question asserts nothing.
+    if _is_conversational(bare) and (not valid or bare.endswith("?")):
         return {"ok": True, "cited_ids": valid, "reason": "conversational"}
 
     if not known:

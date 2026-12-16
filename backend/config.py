@@ -119,6 +119,21 @@ CROSSREF_TOP_K = 3
 # 0.80 keeps 1,576 links over 711 of the 1,979 chunks. Verses with no strong
 # illustration now correctly get none, instead of getting the nearest noise.
 CROSSREF_MIN_SCORE = 0.80
+# Relevance gate: below this, the question is not one the texts speak to, and
+# the turn answers "no scriptural basis" WITHOUT calling the LLM. Measured: the
+# tax question used to retrieve 8 verses anyway, the model wrote a US tax answer,
+# every sentence was withheld and the student waited 8.6s for a refusal.
+#
+# Scored as top-1 retrieval cosine PLUS a scope margin (max similarity to
+# retriever.SCOPE minus max to retriever.OFF_SCOPE). Neither alone separates:
+# over 59 in-scope and 32 off-topic questions, top-1 alone overlaps across
+# 0.59-0.69 ("how do I stop procrastinating" 0.59, "write me a poem about cats"
+# 0.69), and the margin alone overlaps across -0.08..+0.05. Summed:
+#   in-scope   lowest 0.60 (laziness, before SCOPE named it), then 0.65+
+#   off-topic  highest 0.73 (a poem about cats), then 0.63 and below
+# 0.64 sits in that gap. Raise it and life questions start being refused;
+# lower it and trivia reaches the model.
+RELEVANCE_MIN = 0.64
 
 # --- generation ---
 MAX_TOKENS = 400                # answer-length cap (arch doc 4.6); real turns use 110-220
@@ -136,7 +151,27 @@ TEMPERATURE = 0.3
 # near-verbatim on some retrieved verse. Withholding is the safe failure.
 #
 CITED_MIN_SIM = 0.60            # sentence vs the verse it cited
-CITATION_MIN_SIM = 0.65         # uncited assertion vs any retrieved verse
+# Back to 0.70. Commit 2b8f5cd lowered it to 0.65 for yield, which put the
+# floor inside the fabrication band above (top: 0.68) — "One should file a legal
+# petition before entering the battlefield" passed at 0.681, re-measured on
+# sentence-transformers 6.3, so the newer library did not move it. Yield is
+# recovered the honest way instead: the prompt now lists the anchors the model
+# may cite, so claims arrive cited and face CITED_MIN_SIM, not this floor.
+CITATION_MIN_SIM = 0.70         # uncited assertion vs any retrieved verse
+# A sentence is scored against the BEST of the verses it cites, so citing all of
+# them makes any sentence pass. Measured once the prompt listed the citable
+# anchors: "The verses [ten anchors] collectively teach that violence is
+# contrary to dharma" — spoken, one claim backed by a list. Honest sentences
+# across two full eval runs cited at most 2.
+MAX_ANCHORS_PER_SENTENCE = 3
+# A sentence lifted from a retrieved passage is recitation, not teaching, and the
+# persona forbids it — but the verifier passed it, since a verse quoted exactly
+# is maximally "supported". Asked about lying to protect a friend, the Guru read
+# out Santi Parva 139 line by line: "The wife is merely a vessel for drawing the
+# seeds. The brother is a foe." Withheld if the whole sentence (4+ words) sits
+# inside a passage, or it shares this many consecutive words with one. 10, not
+# 06_measure_turns.py's 12: Ganguli's lines are short enough to slip under 12.
+ECHO_RUN = 10
 
 # Cosine cannot catch a sentence that NEGATES the verse it cites: measured 0.777
 # for the negation against 0.840 for the faithful version, because cosine scores

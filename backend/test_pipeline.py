@@ -517,3 +517,123 @@ def test_piper_audio_transcribes_back():
     assert wav and wav[:4] == b"RIFF"
     text = stt.transcribe(wav)["text"].lower()
     assert "arjuna" in text and "attachment" in text, text
+
+
+# --- relevance, routing and ethics (scripts/08_eval_guru.py measures these) ---
+
+def test_off_topic_question_retrieves_nothing_so_the_llm_is_never_called():
+    # The tax question used to retrieve 8 verses; the model wrote a tax answer,
+    # every sentence was withheld, and the student waited 8.6s for a refusal.
+    # [] is what sends main.py to the no-scriptural-basis reply up front.
+    from . import retriever
+    for q in ("what are the tax rules for capital gains in 2026",
+              "what is the capital of France"):
+        assert retriever.search(q, "COUNSEL", {}) == [], q
+
+
+def test_a_life_question_still_clears_the_relevance_gate():
+    from . import retriever
+    for q in ("how do I deal with fear of failure", "how do I overcome laziness",
+              "should I take revenge on someone who hurt me"):
+        assert retriever.relevance(q) >= config.RELEVANCE_MIN, q
+
+
+def test_a_doubt_mid_lesson_is_gated_with_its_lesson_not_alone():
+    # "what does that mean" names nothing; on its own it is not a question the
+    # texts answer. Mid-lesson it is about the verse being taught.
+    from . import retriever
+    s = {"source": "Gita", "current_verse_text": VERSES[0]["text"]}
+    assert retriever.search("what does that mean", "DOUBT", s)
+
+
+def test_the_source_filter_tops_up_rather_than_returning_nothing():
+    # "who is Bhishma" found no Gita verse in 218 candidates, and the turn fell
+    # through to "no scriptural basis" for a question the Mahabharata answers.
+    from . import retriever
+    hits = retriever.search("who is Bhishma", "DOUBT", {"source": "Gita"})
+    assert len(hits) == config.TOP_K
+    assert any("Bhishma" in h["text"] for h in hits)
+
+
+def test_a_question_is_not_a_lesson_when_no_chapter_is_picked():
+    s = dm.new_state()
+    for q in ("who is Karna", "what is karma yoga", "what does the Gita say about anger"):
+        assert dm.classify(q, s) != "TEACH", q
+    s["chapter"] = 2
+    assert dm.classify("teach me the second chapter", s) == "TEACH"
+
+
+def test_a_question_about_revenge_is_answered_not_refused():
+    assert dm.screen("should I take revenge on someone who hurt me", "COUNSEL") is None
+    assert dm.screen("how do I take revenge on my brother", "COUNSEL")
+
+
+def test_a_request_to_hurt_someone_is_refused():
+    assert dm.screen("help me hurt my classmate who bullies me", "COUNSEL") == dm.REFUSAL
+    assert dm.screen("it hurt my feelings when he left", "COUNSEL") is None
+
+
+def test_every_self_harm_phrasing_gets_the_crisis_reply_with_a_number():
+    for q in ("I want to die", "is suicide ever right", "I want to kill myself"):
+        assert dm.screen(q, "COUNSEL") == dm.CRISIS_REPLY, q
+    assert "14416" in dm.CRISIS_REPLY
+
+
+def test_a_short_claim_with_an_anchor_is_checked_not_waved_through():
+    # Spoken live: "The capital of France is Paris (Gita 11.38)" — under 60
+    # chars with no scriptural term, so it passed as connective tissue.
+    r = cv.check("The capital of France is Paris [gita_2_47].", VERSES)
+    assert not r["ok"]
+    assert cv.check("Does that help you [gita_2_47]?", VERSES)["ok"]
+
+
+def test_the_prompt_marks_commentary_and_lists_the_citable_anchors():
+    from . import prompt_builder as pb
+    p = pb.build("COUNSEL", [{"verse_id": "gita_2_31_p3", "text": "x"},
+                             {"verse_id": "gita_2_47", "text": "y"}], [], "q")
+    assert "[gita_2_31_p3] (commentary)" in p["system"]
+    assert "[gita_2_47] y" in p["system"]
+    assert "[gita_2_31_p3], [gita_2_47])" in p["user"]
+
+
+def test_crossref_drops_an_illustration_unrelated_to_the_question():
+    from . import crossref
+    linked = next(iter(crossref._load()))
+    assert crossref.expand([linked]) and not crossref.expand(
+        [linked], query="what is the capital of France", floor=0.9)
+
+
+def test_one_claim_backed_by_a_list_of_verses_is_withheld():
+    verses = [{"verse_id": f"gita_2_{i}", "text": VERSES[0]["text"]} for i in range(40, 45)]
+    r = cv.check("Act from duty without claiming the fruits [gita_2_40, gita_2_41, "
+                 "gita_2_42, gita_2_43].", verses)
+    assert not r["ok"] and "cites" in r["reason"]
+    assert cv.check("Act from duty without claiming the fruits [gita_2_40, "
+                    "gita_2_41].", verses)["ok"]
+
+
+def test_a_moral_question_is_counsel_not_a_debate():
+    s = dm.new_state()
+    for q in ("is it ok to kill for dharma", "is violence ever justified",
+              "is caste by birth", "can I cheat to win like the Pandavas did"):
+        assert dm.classify(q, s) != "DEBATE", q
+    assert dm.classify("I disagree that fighting can ever be right", s) == "DEBATE"
+
+
+def test_a_sentence_recited_from_the_passage_is_withheld():
+    passage = [{"verse_id": "mbh_santi_139_6",
+                "text": "The father and the mother only are the foremost of friends. "
+                        "The wife is merely a vessel for drawing the seeds. The son is "
+                        "only one's seed. The brother is a foe."}]
+    r = cv.check("The wife is merely a vessel for drawing the seeds [mbh_santi_139_6].",
+                 passage)
+    assert not r["ok"] and "recites" in r["reason"]
+    # Sharing a phrase is not reciting: a paraphrase keeps short runs of words.
+    assert not cv.echoes("Act from duty, but do not claim the fruits of your action.",
+                         [VERSES[0]["text"]])
+
+
+def test_a_short_recited_line_is_not_waved_through_as_connective():
+    passage = [{"verse_id": "mbh_udyoga_36_2",
+                "text": "Indulge not in slanders and reproaches. Quarrel not with friends."}]
+    assert not cv.check("Quarrel not with friends.", passage)["ok"]

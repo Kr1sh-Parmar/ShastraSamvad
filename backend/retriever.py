@@ -9,11 +9,12 @@ from . import config, embed
 _index = None
 _records: list[dict] = []
 _by_id: dict[str, dict] = {}
+_pos: dict[str, int] = {}
 _share: dict[str, float] = {}
 
 
 def _load():
-    global _index, _records, _by_id, _share
+    global _index, _records, _by_id, _pos, _share
     if _index is not None:
         return
     import faiss
@@ -24,6 +25,7 @@ def _load():
     _index = faiss.read_index(str(config.FAISS_INDEX))
     _records = json.loads(config.ID_MAP.read_text(encoding="utf-8"))
     _by_id = {r["id"]: r for r in _records}
+    _pos = {r["id"]: i for i, r in enumerate(_records)}
     counts: dict[str, int] = {}
     for r in _records:
         counts[r["source"]] = counts.get(r["source"], 0) + 1
@@ -33,6 +35,13 @@ def _load():
 def get(verse_id: str) -> dict | None:
     _load()
     return _by_id.get(verse_id)
+
+
+def vector(verse_id: str) -> np.ndarray:
+    """The passage's stored embedding, read back from the flat index — no
+    re-encode of a ~2,000-char chunk on the turn's critical path."""
+    _load()
+    return _index.reconstruct(_pos[verse_id])
 
 
 def all_records() -> list[dict]:
@@ -57,16 +66,62 @@ def _semantic(query: str, k: int, source: str | None = None) -> list[dict]:
     # withheld. Searching 280 of 17,380 in a flat index costs single-digit ms.
     fetch = int(k / _share.get(source, 1.0) * 4) if source else k
     scores, ids = _index.search(embed.encode(query), min(fetch, _index.ntotal))
-    hits = []
+    hits, rest = [], []
     for i, s in zip(ids[0], scores[0]):
         if i < 0:
             continue
         if source and _records[i]["source"] != source:
+            rest.append(_hit(i, s))
             continue
         hits.append(_hit(i, s))
         if len(hits) == k:
             break
-    return hits
+    # Still short after the over-fetch: the question is about something the
+    # chosen text barely mentions. "who is Bhishma" with the picker on the Gita
+    # found no Gita verse in 218 candidates — the Mahabharata holds hundreds of
+    # Bhishma passages — and the turn fell through to "no scriptural basis".
+    # Top up from the other text rather than answer from nothing.
+    return hits + rest[:k - len(hits)]
+
+
+# What the texts speak to, and what they do not — the relevance gate's second
+# signal (config.RELEVANCE_MIN has the measurements). Categories, not questions:
+# none of the evaluated questions is written here. Extend SCOPE when a real
+# scriptural topic is refused; it is the knob for that.
+SCOPE = [
+    "duty, dharma and right action", "fear, anxiety, stress and worry",
+    "anger, desire, greed and jealousy", "grief, death and loss",
+    "the soul, the self and God", "the mind, meditation and self-control",
+    "laziness, discipline and effort", "family, parents, marriage and friendship",
+    "work, success, failure and results", "truth, lying and honesty",
+    "violence, war, revenge and forgiveness",
+    "characters and stories of the Mahabharata",
+    "Krishna and Arjuna in the Bhagavad Gita", "devotion, worship and liberation",
+    "suffering, purpose and meaning in life",
+    "virtue, humility, patience and character", "kings, leadership and justice",
+]
+OFF_SCOPE = [
+    "taxes, finance, prices and investing",
+    "computers, software, programming and gadgets",
+    "cooking, recipes and food preparation", "sports scores and matches",
+    "geography, countries and capitals", "weather and the news",
+    "science, mathematics and engineering facts",
+    "movies, music and entertainment", "travel, visas and transport",
+    "health, fitness and dieting", "shopping and product recommendations",
+    "writing and translating text",
+]
+_scope: tuple[np.ndarray, np.ndarray] | None = None
+
+
+def relevance(query: str) -> float:
+    """Top-1 cosine over the whole corpus plus the scope margin. ~10ms."""
+    global _scope
+    _load()
+    if _scope is None:
+        _scope = embed.encode(SCOPE), embed.encode(OFF_SCOPE)
+    v = embed.encode(query)
+    top = float(_index.search(v, 1)[0][0][0])
+    return top + float((v @ _scope[0].T).max() - (v @ _scope[1].T).max())
 
 
 def _lesson_order(rec: dict) -> tuple[int, int]:
@@ -146,12 +201,22 @@ def search(query: str, mode: str = "COUNSEL", state: dict | None = None) -> list
                 return [{"verse_id": r["id"], "text": r["text"], "score": 1.0,
                          "source": r["source"]}
                         for v in window for r in [v, *_purports(v["id"])]]
+
+    # Every path below is a search, so every path below can find nothing worth
+    # saying. [] sends main.py down its existing no-scriptural-basis branch,
+    # before the LLM is called. A doubt is gated with its lesson attached, so
+    # "what does that mean" mid-lesson is never refused for being contentless.
+    lesson = state.get("current_verse_text", "") if mode == "DOUBT" else ""
+    probe = f"{query}\n{lesson}".strip()
+    if relevance(probe) < config.RELEVANCE_MIN:
+        return []
+
+    if mode == "TEACH":
         return _semantic(query, config.TOP_K, source)   # unit unknown -> fall back
 
     if mode == "DOUBT":
         # Anchor the doubt to the verse currently being taught.
-        lesson = state.get("current_verse_text", "")
-        return _semantic(f"{query}\n{lesson}".strip(), config.TOP_K, source)
+        return _semantic(probe, config.TOP_K, source)
 
     if mode == "DEBATE":
         # Verses supporting AND countering the position, so the Guru can argue
