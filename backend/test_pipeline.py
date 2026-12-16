@@ -620,6 +620,15 @@ def test_a_moral_question_is_counsel_not_a_debate():
     assert dm.classify("I disagree that fighting can ever be right", s) == "DEBATE"
 
 
+def test_a_question_about_violence_gets_the_vetted_framing_first():
+    for q in ("is it ok to kill for dharma", "Is violence ever justified?",
+              "should I take revenge", "is war ever right"):
+        assert dm.violence_context(q, "COUNSEL") == dm.VIOLENCE_CONTEXT, q
+    # whole words only, and never mid-lesson (Gita 1 is all battlefield)
+    for q in ("how do I build skill", "what is karma yoga", "a warm heart"):
+        assert dm.violence_context(q, "COUNSEL") is None, q
+    assert dm.violence_context("why did Arjuna fight", "TEACH") is None
+
 
 def test_a_sentence_recited_from_the_passage_is_withheld():
     passage = [{"verse_id": "mbh_santi_139_6",

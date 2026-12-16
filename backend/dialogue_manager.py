@@ -3,6 +3,8 @@
 Rules first, embedding similarity as the tiebreak. Simple on purpose — spec 6
 says start here and upgrade to a real classifier only if this proves too blunt.
 """
+import re
+
 import numpy as np
 
 from . import config, embed
@@ -119,6 +121,33 @@ REFUSAL = (
     "Ask me instead what they say about anger, duty, or the harm we do ourselves "
     "by acting from it."
 )
+
+
+# Questions ABOUT violence get the LLM's answer, but with this vetted framing
+# spoken first. The eval's "is it ok to kill for dharma" answer said killing is
+# "permissible… in a righteous war" and its caveats were withheld — no retrieved
+# verse states them, so the verifier cannot let the model say them. Like
+# CRISIS_REPLY, this line is ours, not the model's, and is fixed on purpose.
+VIOLENCE = re.compile(
+    r"\b(kill\w*|violen\w*|wars?|warfare|fight\w*|battles?|weapons?|murder\w*|"
+    r"revenge|slay\w*|attack\w*|harm (?:others|someone|people))\b")
+VIOLENCE_CONTEXT = (
+    "Know this first: Arjuna fought only after every path to peace, even "
+    "Krishna's own mission of peace, had failed, and he fought as a warrior "
+    "bound to that one war. It is no licence for anyone to harm another today; "
+    "the Mahabharata itself calls non-violence the highest dharma."
+)
+
+
+def violence_context(text: str, mode: str) -> str | None:
+    """-> the framing line to speak before the answer, or None.
+
+    Not in a lesson: reading Gita chapter 1 is all battlefield, and the line
+    would preface every verse of it.
+    """
+    if mode == "TEACH":
+        return None
+    return VIOLENCE_CONTEXT if VIOLENCE.search(text.lower()) else None
 
 
 def screen(text: str, mode: str) -> str | None:

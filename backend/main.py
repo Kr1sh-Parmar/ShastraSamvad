@@ -245,11 +245,18 @@ async def _run_turn(ws: WebSocket, msg: dict, state: dict) -> None:
 
     prompt = prompt_builder.build(mode, verses, state["history"], query, state)
 
+    # Spoken before the model starts, so it also lands as the first words.
+    spoken, cited = [], []
+    framing = dialogue_manager.violence_context(query, mode)
+    if framing:
+        await _send_sentence(ws, framing, [])
+        spoken.append(framing)
+
     # ponytail: sentences are emitted, not raw tokens. The verifier gates each
     # sentence, so streaming tokens would put unverified claims on screen — the
     # one thing "no verse, no answer" exists to prevent. First sentence lands at
     # ~2s either way (arch doc 6), so nothing is lost but the typewriter effect.
-    buffer, spoken, cited = "", [], []
+    buffer = ""
     async for token in llm.generate(prompt):
         buffer += token
         done, buffer = citation_verifier.split_stream(buffer)
