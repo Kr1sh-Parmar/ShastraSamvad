@@ -2,6 +2,7 @@
 
     python scripts/smoke_chat.py          # guardrail only, no LLM needed
     python scripts/smoke_chat.py --llm    # four real turns through the model
+    python scripts/smoke_chat.py --port 8002   # backend on another port
 
 Needs the backend running:  python -m uvicorn backend.main:app --port 8000
 """
@@ -12,7 +13,8 @@ import sys
 import httpx
 import websockets
 
-API = "http://localhost:8000"
+PORT = sys.argv[sys.argv.index("--port") + 1] if "--port" in sys.argv else "8000"
+API = f"http://localhost:{PORT}"
 
 
 async def turn(ws, text, **kw):
