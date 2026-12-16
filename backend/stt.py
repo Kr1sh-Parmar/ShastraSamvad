@@ -31,7 +31,8 @@ def _whisper_cpp():
     global _whisper_cpp_model
     if _whisper_cpp_model is None:
         from pywhispercpp.model import Model
-        _whisper_cpp_model = Model(str(config.WHISPER_CPP_MODEL_PATH))
+        _whisper_cpp_model = Model(str(config.WHISPER_CPP_MODEL_PATH),
+                                   print_progress=False)  # else stdout per call
     return _whisper_cpp_model
 
 
@@ -46,8 +47,14 @@ def available() -> bool:
     return _model is not None
 
 
+def _is_container(audio: bytes) -> bool:
+    """WAV, Ogg, WebM/Matroska or MP4 (Safari's MediaRecorder) magic bytes."""
+    return (audio[:4] in (b"RIFF", b"OggS", b"\x1a\x45\xdf\xa3")
+            or audio[4:8] == b"ftyp")
+
+
 def _decode_to_pcm16k(audio: bytes):
-    """webm/ogg/wav bytes -> mono float32 PCM at 16kHz, as a numpy array.
+    """webm/ogg/wav (or raw PCM16LE 16kHz) bytes -> mono float32 PCM at 16kHz, as a numpy array.
 
     pywhispercpp, unlike faster-whisper, does not decode a compressed
     container itself — it wants raw samples. PyAV (already a faster-whisper
@@ -57,6 +64,11 @@ def _decode_to_pcm16k(audio: bytes):
     import av
     import numpy as np
 
+    if not _is_container(audio):
+        # /mic (main.py) hands over its VAD frames joined: raw PCM16LE mono
+        # 16kHz, no header for PyAV to probe — already the target format.
+        return np.frombuffer(audio, dtype=np.int16).astype(np.float32) / 32768.0
+
     out = []
     with av.open(io.BytesIO(audio)) as container:
         stream = container.streams.audio[0]
@@ -64,6 +76,8 @@ def _decode_to_pcm16k(audio: bytes):
         for frame in container.decode(stream):
             for rframe in resampler.resample(frame):
                 out.append(rframe.to_ndarray())
+        for rframe in resampler.resample(None):   # flush the buffered tail
+            out.append(rframe.to_ndarray())
     if not out:
         return np.zeros(0, dtype=np.float32)
     pcm = np.concatenate(out, axis=1).reshape(-1).astype(np.float32) / 32768.0

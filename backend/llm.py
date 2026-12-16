@@ -8,6 +8,7 @@ Nano (CPU, or CUDA via LLM_GPU_LAYERS) with no Ollama install.
 import asyncio
 import json
 import queue
+import threading
 from typing import AsyncIterator
 
 import httpx
@@ -16,6 +17,10 @@ from . import config
 
 # --- llama.cpp backend: lazy singleton, loaded once and kept resident ---
 _llama = None
+# One Llama context, not thread-safe: a barge-in starts the next turn while the
+# cut-off one's worker is still inside create_chat_completion. The lock makes
+# the new turn wait for the old worker, which `stop` ends at its next token.
+_llama_lock = threading.Lock()
 
 
 def _load_llama():
@@ -39,7 +44,8 @@ def _messages(prompt: dict) -> list[dict]:
     return messages
 
 
-def _llama_stream_worker(messages: list[dict], q: "queue.Queue") -> None:
+def _llama_stream_worker(messages: list[dict], q: "queue.Queue",
+                         stop: threading.Event) -> None:
     """Runs on a worker thread — llama-cpp-python's create_chat_completion is
     a blocking generator, and blocking it inside the event loop would stall
     every other WebSocket turn in the process. Tokens cross to the async side
@@ -48,17 +54,23 @@ def _llama_stream_worker(messages: list[dict], q: "queue.Queue") -> None:
     """
     try:
         llm = _load_llama()
-        stream = llm.create_chat_completion(
-            messages=messages,
-            stream=True,
-            temperature=config.TEMPERATURE,
-            max_tokens=config.MAX_TOKENS,
-        )
-        for chunk in stream:
-            delta = chunk["choices"][0].get("delta", {})
-            token = delta.get("content")
-            if token:
-                q.put(token)
+        with _llama_lock:
+            if stop.is_set():
+                return
+            stream = llm.create_chat_completion(
+                messages=messages,
+                stream=True,
+                temperature=config.TEMPERATURE,
+                max_tokens=config.MAX_TOKENS,
+            )
+            for chunk in stream:
+                if stop.is_set():
+                    stream.close()
+                    return
+                delta = chunk["choices"][0].get("delta", {})
+                token = delta.get("content")
+                if token:
+                    q.put(token)
     except Exception as e:  # pragma: no cover - surfaced to the async caller
         q.put(e)
     finally:
@@ -68,8 +80,9 @@ def _llama_stream_worker(messages: list[dict], q: "queue.Queue") -> None:
 async def _generate_llama(prompt: dict) -> AsyncIterator[str]:
     messages = _messages(prompt)
     q: "queue.Queue" = queue.Queue()
-    worker = asyncio.get_event_loop().run_in_executor(
-        None, _llama_stream_worker, messages, q)
+    stop = threading.Event()
+    asyncio.get_running_loop().run_in_executor(
+        None, _llama_stream_worker, messages, q, stop)
     try:
         while True:
             item = await asyncio.to_thread(q.get)
@@ -79,11 +92,11 @@ async def _generate_llama(prompt: dict) -> AsyncIterator[str]:
                 raise item
             yield item
     finally:
-        # Cancel (barge-in) closes this generator; the worker thread still
-        # runs create_chat_completion to completion in the background since
-        # llama.cpp offers no mid-stream cancel, but its tokens are simply
-        # never read once nothing is left consuming the queue.
-        worker.cancel()
+        # Cancel (barge-in) closes this generator. Cancelling the executor
+        # future can't stop a thread that is already running, so tell the
+        # worker to quit at its next token — otherwise it decodes up to
+        # MAX_TOKENS more for nobody while holding _llama_lock.
+        stop.set()
 
 
 async def _generate_ollama(prompt: dict, think: bool) -> AsyncIterator[str]:

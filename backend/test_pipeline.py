@@ -620,6 +620,7 @@ def test_a_moral_question_is_counsel_not_a_debate():
     assert dm.classify("I disagree that fighting can ever be right", s) == "DEBATE"
 
 
+
 def test_a_sentence_recited_from_the_passage_is_withheld():
     passage = [{"verse_id": "mbh_santi_139_6",
                 "text": "The father and the mother only are the foremost of friends. "
@@ -637,3 +638,69 @@ def test_a_short_recited_line_is_not_waved_through_as_connective():
     passage = [{"verse_id": "mbh_udyoga_36_2",
                 "text": "Indulge not in slanders and reproaches. Quarrel not with friends."}]
     assert not cv.check("Quarrel not with friends.", passage)["ok"]
+
+
+def test_mic_pcm_reaches_whisper_cpp_without_a_container():
+    import numpy as np
+    from . import stt
+    # /mic joins raw PCM16LE 16kHz frames; PyAV can't probe headerless bytes.
+    raw = (np.arange(1600) % 200 - 100).astype(np.int16).tobytes()
+    pcm = stt._decode_to_pcm16k(raw)
+    assert pcm.size == 1600 and pcm.dtype == np.float32
+    assert stt._is_container(b"RIFF....WAVE") and stt._is_container(b"\x1a\x45\xdf\xa3")
+    assert stt._is_container(b"OggS") and stt._is_container(b"\0\0\0\x20ftypmp42")
+
+
+def test_vad_runs_the_model_once_per_mic_frame(monkeypatch):
+    from . import vad
+    calls = []
+
+    class Fake:
+        def __call__(self, tensor, sr):
+            calls.append(1)
+            import torch
+            return torch.tensor(0.9)
+
+        def reset_states(self):
+            calls.clear()
+
+    monkeypatch.setattr(vad, "_model", Fake())
+    vad.reset()
+    frame = bytes(1024)
+    vad.is_speech(frame)            # main.py's /mic asks both about one frame;
+    vad.detect_endpoint(frame)      # Silero is stateful, so it must hear it once
+    assert len(calls) == 1
+    vad.detect_endpoint(bytes(1024))   # an equal but new frame is new audio
+    assert len(calls) == 2
+    vad.reset()
+
+
+def test_a_barged_in_llama_stream_stops_at_the_next_token(monkeypatch):
+    import queue
+    import threading
+    from . import llm
+    closed = []
+
+    def chunks():
+        try:
+            for t in ("a", "b", "c", "d"):
+                yield {"choices": [{"delta": {"content": t}}]}
+        finally:
+            closed.append(True)
+
+    class Fake:
+        def create_chat_completion(self, **kw):
+            return chunks()
+
+    monkeypatch.setattr(llm, "_load_llama", lambda: Fake())
+    q, stop = queue.Queue(), threading.Event()
+    orig_put = q.put
+
+    def put(item):                  # the consumer goes away after one token
+        orig_put(item)
+        stop.set()
+
+    q.put = put
+    llm._llama_stream_worker([], q, stop)
+    assert [q.get(), q.get()] == ["a", None] and closed
+    assert not llm._llama_lock.locked()
