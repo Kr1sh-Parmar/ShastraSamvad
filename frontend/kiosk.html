@@ -66,6 +66,13 @@
     font-family: system-ui, sans-serif; font-size: 16px; color: #b98d8d;
     border-left: 3px solid #6d3b3b; padding: 5px 0 5px 12px; margin-top: 8px;
   }
+  details.held { margin-top: 10px; font-family: system-ui, sans-serif; }
+  details.held summary {
+    font-size: 15px; color: var(--dim); cursor: pointer; min-height: 48px;
+    display: flex; align-items: center; list-style: none;
+  }
+  details.held summary::before { content: "▸"; margin-right: 8px; }
+  details.held[open] summary::before { content: "▾"; }
   .dim-dots { color: var(--dim); }
 
   aside { background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; overflow-x: hidden; padding: 16px; }
@@ -426,15 +433,27 @@ function render() {
     }
     const badge = t.mode ? `<span class="badge">${t.mode}</span>` : "";
     const body = t.text ? escapeHtml(t.text) : `<span class="dim-dots">…</span>`;
-    const withheld = t.withheld.map((w) =>
-      `<div class="withheld">withheld — ${escapeHtml(w.reason)}: "${escapeHtml(w.text)}"</div>`
-    ).join("");
+    // Folded into one tappable line: the guardrail stays visible for a demo
+    // without a wall of red lines burying the answer the student came for.
+    const n = t.withheld.length;
+    const withheld = n === 0 ? "" :
+      `<details class="held"${t.heldOpen ? " open" : ""} data-turn="${turns.indexOf(t)}"><summary>${n} unsupported sentence${n === 1 ? "" : "s"} held back — tap to see</summary>` +
+      t.withheld.map((w) =>
+        `<div class="withheld">${escapeHtml(w.reason)}: "${escapeHtml(w.text)}"</div>`
+      ).join("") + `</details>`;
     const note = t.note ? `<div class="note">${escapeHtml(t.note)}</div>` : "";
     return `<div class="turn guru${t.note ? " ungrounded" : ""}"><div class="who">Guru${badge}</div>${body}${withheld}${note}</div>`;
   }).join("");
   el.log.scrollTop = el.log.scrollHeight;
   updateComposer();
 }
+
+// render() rebuilds the log, so remember which held-back lists were opened.
+// "toggle" doesn't bubble; capture still sees it on the way down.
+el.log.addEventListener("toggle", (e) => {
+  const t = turns[+e.target.dataset.turn];
+  if (t) t.heldOpen = e.target.open;
+}, true);
 
 let currentVerses = [];
 function renderVerses(items) {
