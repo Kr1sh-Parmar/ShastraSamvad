@@ -1,19 +1,10 @@
 <!DOCTYPE html>
 <!--
-  Shastra Samvad — kiosk build.
+  Shastra Samvad — the app UI.
 
-  A standalone, dependency-free replica of app/page.jsx's core loop, for an
-  embedded device with no Node.js dev server: a touchscreen wired to a
-  Chromium instance launched with --kiosk, pointed at this file directly
-  (file:///.../frontend/kiosk.html) or served as a static file. No React, no
-  build step, no CDN — everything the page needs is inlined below.
-
-  This is NOT a replacement for the Next.js app; that stays the dev/demo
-  frontend. This file exists only for the fullscreen, mouse-and-keyboard-free
-  deployment target.
-
-  Config: change BACKEND_HTTP below if the backend is not on localhost:8000
-  (e.g. reached over LAN from a separate kiosk box).
+  The backend serves this file at GET /, and the Electron shell (desktop/)
+  shows it: a normal window on the laptop, fullscreen kiosk on the Jetson.
+  No React, no build step, no CDN — everything the page needs is inlined below.
 -->
 <html lang="en">
 <head>
@@ -35,16 +26,20 @@
     background: var(--bg); color: var(--ink);
     font: 22px/1.6 Georgia, "Iowan Old Style", serif;
     width: 100vw; height: 100vh; overflow: hidden; /* kiosk: no scroll chrome */
-    user-select: none;
+    user-select: none; -webkit-user-select: none;
+    touch-action: pan-x pan-y; /* scroll yes, pinch-zoom / double-tap-zoom no */
+    -webkit-touch-callout: none;
   }
+  input { user-select: text; -webkit-user-select: text; }
   .app { display: grid; grid-template-rows: auto 1fr auto auto; height: 100vh; }
 
   header {
-    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
-    padding: 18px 26px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    padding: 10px 16px; border-bottom: 1px solid var(--line);
   }
   h1 { font-size: 24px; letter-spacing: .04em; font-weight: 500; margin-right: auto; }
-  h1 small { color: var(--dim); font-size: 13px; letter-spacing: .12em; display: block; }
+  h1 { touch-action: none; } /* the 5 s admin hold must not turn into a pan */
+  h1 small { color: var(--dim); font-size: 14px; letter-spacing: .12em; display: block; }
 
   select {
     font: inherit; font-size: 18px; color: var(--ink); background: var(--panel);
@@ -55,38 +50,71 @@
   .body { display: grid; grid-template-columns: 1fr 360px; min-height: 0; }
   @media (max-width: 900px) { .body { grid-template-columns: 1fr; } aside { display: none; } }
 
-  .log { overflow-y: auto; padding: 26px; display: flex; flex-direction: column; gap: 22px; }
+  .log { overflow-y: auto; overflow-x: hidden; padding: 16px 20px; display: flex; flex-direction: column; gap: 18px; overflow-wrap: anywhere; }
   .turn { max-width: 100%; }
   .turn.student { align-self: flex-end; text-align: right; color: var(--dim); font-style: italic; }
   .turn.guru { color: var(--guru); font-size: 24px; }
-  .turn .who { font-size: 13px; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); margin-bottom: 6px; font-family: system-ui, sans-serif; }
+  .turn .who { font-size: 14px; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); margin-bottom: 6px; font-family: system-ui, sans-serif; }
+  .turn.ungrounded { border-left: 3px solid #8a6d3b; padding-left: 12px; }
+  .note { font-family: system-ui, sans-serif; font-size: 16px; color: #c9a86a; margin-top: 6px; }
   .badge {
-    display: inline-block; font-family: system-ui, sans-serif; font-size: 12px;
+    display: inline-block; font-family: system-ui, sans-serif; font-size: 14px;
     letter-spacing: .14em; padding: 3px 10px; border-radius: 999px;
     border: 1px solid var(--gold); color: var(--gold); margin-left: 8px;
   }
   .withheld {
-    font-family: system-ui, sans-serif; font-size: 14px; color: #b98d8d;
+    font-family: system-ui, sans-serif; font-size: 16px; color: #b98d8d;
     border-left: 3px solid #6d3b3b; padding: 5px 0 5px 12px; margin-top: 8px;
   }
   .dim-dots { color: var(--dim); }
 
-  aside { background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; padding: 20px; }
-  aside h2 { font-size: 13px; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); font-weight: 500; margin-bottom: 16px; font-family: system-ui, sans-serif; }
-  .verse { border-left: 3px solid var(--line); padding: 3px 0 3px 12px; margin-bottom: 18px; font-size: 15px; }
+  aside { background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; overflow-x: hidden; padding: 16px; }
+  aside h2 { font-size: 14px; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); font-weight: 500; margin-bottom: 12px; font-family: system-ui, sans-serif; }
+  .verse { border-left: 3px solid var(--line); padding: 6px 0 6px 12px; margin-bottom: 14px; font-size: 17px; min-height: 48px; cursor: pointer; }
+  .verse:active { background: var(--line); }
   .verse.cited { border-left-color: var(--gold); }
-  .verse .ref { font-family: system-ui, sans-serif; font-size: 12px; letter-spacing: .06em; color: var(--gold); display: block; margin-bottom: 4px; }
+  .verse .ref { font-family: system-ui, sans-serif; font-size: 14px; letter-spacing: .06em; color: var(--gold); display: block; margin-bottom: 4px; }
   .verse p { color: var(--dim); }
   .verse.cited p { color: var(--ink); }
-  .none-yet { color: var(--dim); font-size: 15px; font-family: system-ui, sans-serif; }
+  .none-yet { color: var(--dim); font-size: 16px; font-family: system-ui, sans-serif; }
 
-  .status { font-family: system-ui, sans-serif; font-size: 14px; color: var(--dim); padding: 0 26px 12px; }
+  /* One status line, colour-coded by state (data-state set by setStatus). */
+  .status { font-family: system-ui, sans-serif; font-size: 18px; color: var(--dim); padding: 6px 20px; }
+  .status::before { content: "●"; margin-right: 8px; }
+  .status[data-state="ready"]::before { color: #6f9a5b; }
+  .status[data-state="lost"] { color: #e0b15a; }
+  .status[data-state="thinking"] { color: var(--gold); }
+  .status[data-state="speaking"] { color: var(--guru); }
+  .status[data-state="listening"] { color: #ff8a8a; }
+  .status[data-state="error"] { color: #ff8a8a; font-weight: 600; }
+  .status[data-state="refused"] { color: #c9a86a; }
+  .status[data-state="thinking"]::before, .status[data-state="lost"]::before,
+  .status[data-state="listening"]::before { animation: pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .2; } }
 
-  .composer { display: flex; gap: 12px; padding: 18px 26px; border-top: 1px solid var(--line); }
+  .composer { display: flex; gap: 12px; padding: 10px 16px; border-top: 1px solid var(--line); }
   .composer input {
-    flex: 1; font: inherit; font-size: 20px; color: var(--ink); background: var(--panel);
-    border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; min-height: 60px;
+    flex: 1; min-width: 0; font: inherit; font-size: 20px; color: var(--ink); background: var(--panel);
+    border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; min-height: 60px;
   }
+  /* The speak button is the primary control: big, gold, first. */
+  #recBtn { min-width: 200px; font-size: 22px; border-color: var(--gold); color: var(--gold); }
+  #recBtn.rec { color: var(--ink); }
+  #gearBtn { min-width: 52px; min-height: 52px; padding: 0; font-size: 26px; }
+
+  dialog {
+    margin: auto; width: min(820px, 92vw); max-height: 88vh; overflow-y: auto;
+    background: var(--panel); color: var(--ink); border: 1px solid var(--gold);
+    border-radius: 12px; padding: 20px 24px;
+  }
+  dialog::backdrop { background: rgba(0, 0, 0, .7); }
+  dialog .bar { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+  dialog .bar h3 { flex: 1; font-weight: 500; color: var(--gold); font-size: 22px; }
+  dialog .close { min-width: 120px; font-size: 22px; }
+  #verseText { font-size: 22px; color: var(--guru); white-space: pre-wrap; }
+  dialog label { display: block; font-family: system-ui, sans-serif; font-size: 18px; margin: 16px 0 6px; }
+  input[type=range] { width: 100%; height: 48px; accent-color: var(--gold); }
+  meter { width: 100%; height: 18px; }
   /* Touch-friendly: every button is a big, thumb-sized target. */
   button {
     font: inherit; font-size: 18px; color: var(--ink); background: var(--panel);
@@ -110,6 +138,7 @@
       <option>AUTO</option><option>TEACH</option><option>DOUBT</option>
       <option>DEBATE</option><option>COUNSEL</option>
     </select>
+    <button id="gearBtn" aria-label="Settings">⚙</button>
   </header>
 
   <div class="body">
@@ -120,7 +149,7 @@
     </aside>
   </div>
 
-  <div class="status" id="status">connecting…</div>
+  <div class="status" id="status" data-state="lost">connecting to the Guru…</div>
 
   <div class="composer">
     <button id="recBtn">🎙 speak</button>
@@ -130,11 +159,28 @@
   </div>
 </div>
 
+<dialog id="verseDlg">
+  <div class="bar"><h3 id="verseRef"></h3><button class="close">✕ close</button></div>
+  <p id="verseText"></p>
+</dialog>
+
+<dialog id="settingsDlg">
+  <div class="bar"><h3>Settings</h3><button class="close">✕ close</button></div>
+  <label for="volRange">Guru voice volume: <span id="volVal"></span></label>
+  <input type="range" id="volRange" min="0" max="1" step="0.05">
+  <label for="bargeRange">Barge-in threshold (lower = interrupts more easily): <span id="bargeVal"></span></label>
+  <input type="range" id="bargeRange" min="0.02" max="0.3" step="0.01">
+  <label>Mic level now (talk: it should cross the threshold; silence: it shouldn't)</label>
+  <meter id="micMeter" min="0" max="0.3" value="0"></meter>
+</dialog>
+
 <script>
 // --- config -----------------------------------------------------------
-const BACKEND_HTTP = "http://localhost:8000";
+const BACKEND_HTTP = location.origin;  // served by the backend itself (GET /)
 const BACKEND_WS = BACKEND_HTTP.replace(/^http/, "ws") + "/chat";
 const MAX_VERSE_CHARS = 230;
+// Start of config.NO_BASIS_MESSAGE — the only signal for a "no basis" turn.
+const NO_BASIS_PREFIX = "I cannot find scriptural basis";
 
 // --- state --------------------------------------------------------------
 let texts = [];
@@ -162,7 +208,83 @@ const el = {
   modeSel: document.getElementById("modeSel"),
 };
 
-function setStatus(s) { el.status.textContent = s; }
+// state: ready | lost | thinking | speaking | listening | error | refused (drives the colour)
+function setStatus(s, state = "ready") { el.status.textContent = s; el.status.dataset.state = state; }
+// Back to "ready" once nothing is happening — but never over a lost-backend message.
+function settle() {
+  if (!busy && !audible && !recording && ws && ws.readyState === WebSocket.OPEN) setStatus("ready — tap speak");
+}
+
+// --- settings: persisted per device, because real mics/speakers need calibrating ---
+const settings = { volume: 1, bargeThreshold: 0.08 };
+try {
+  const saved = JSON.parse(localStorage.getItem("shastra.settings") || "{}");
+  for (const k of Object.keys(settings)) if (Number.isFinite(saved[k])) settings[k] = saved[k];
+} catch {}
+function saveSettings() { try { localStorage.setItem("shastra.settings", JSON.stringify(settings)); } catch {} }
+
+const volRange = document.getElementById("volRange");
+const bargeRange = document.getElementById("bargeRange");
+const settingsDlg = document.getElementById("settingsDlg");
+const micMeter = document.getElementById("micMeter");
+function paintSettings() {
+  volRange.value = settings.volume;
+  bargeRange.value = settings.bargeThreshold;
+  document.getElementById("volVal").textContent = Math.round(settings.volume * 100) + "%";
+  document.getElementById("bargeVal").textContent = settings.bargeThreshold.toFixed(2);
+}
+volRange.addEventListener("input", () => {
+  settings.volume = Number(volRange.value);
+  if (currentAudio) currentAudio.volume = settings.volume;
+  paintSettings(); saveSettings();
+});
+bargeRange.addEventListener("input", () => {
+  settings.bargeThreshold = Number(bargeRange.value);
+  paintSettings(); saveSettings();
+});
+paintSettings();
+document.getElementById("gearBtn").addEventListener("click", () => settingsDlg.showModal());
+
+// Every dialog: the big close button, or a tap on the dimmed backdrop, closes it.
+for (const d of document.querySelectorAll("dialog")) {
+  d.querySelector(".close").addEventListener("click", () => d.close());
+  d.addEventListener("click", (e) => { if (e.target === d) d.close(); });
+}
+
+// --- full-verse view: tap a verse in the side panel -----------------------
+const verseDlg = document.getElementById("verseDlg");
+el.verses.addEventListener("click", async (e) => {
+  const card = e.target.closest(".verse");
+  if (!card) return;
+  const id = card.dataset.id;
+  const fallback = currentVerses.find((v) => v.verse_id === id);
+  document.getElementById("verseRef").textContent = id;
+  document.getElementById("verseText").textContent = fallback ? fallback.text : "loading…";
+  verseDlg.showModal();
+  try {
+    const r = await fetch(`${BACKEND_HTTP}/verse/${encodeURIComponent(id)}`);
+    if (!r.ok) throw new Error(`verse ${r.status}`);
+    const rec = await r.json(); // {id, text, source, ref, ...} from the chunked corpus
+    document.getElementById("verseRef").textContent = rec.ref || rec.id;
+    document.getElementById("verseText").textContent = rec.text;
+  } catch (err) {
+    console.error(err); // the panel's copy of the text is already showing
+  }
+});
+
+// --- hidden admin exit: hold the title for 5 s (kiosk has no keyboard) ------
+let exitTimer = null;
+const title = document.querySelector("h1");
+title.addEventListener("pointerdown", () => {
+  exitTimer = setTimeout(() => {
+    if (confirm("Exit Shastra Samvad?")) window.close(); // Electron quits on window close
+  }, 5000);
+});
+for (const ev of ["pointerup", "pointerleave", "pointercancel"]) {
+  title.addEventListener(ev, () => clearTimeout(exitTimer));
+}
+// A touch long-press would otherwise open Chromium's context menu.
+document.addEventListener("contextmenu", (e) => e.preventDefault());
 
 // --- fetch chapter/parva picker data ------------------------------------
 fetch(`${BACKEND_HTTP}/texts`)
@@ -201,7 +323,7 @@ function connect() {
     .then((r) => { if (!r.ok) throw new Error("unhealthy"); return openSocket(); })
     .catch(() => {
       const wait = Math.min(1000 * 2 ** wsAttempt++, 10000);
-      setStatus(`backend unreachable — retrying in ${Math.round(wait / 1000)}s…`);
+      setStatus(`Guru is offline — retrying in ${Math.round(wait / 1000)}s…`, "lost");
       setTimeout(connect, wait);
     });
 }
@@ -211,7 +333,7 @@ function openSocket() {
   ws = sock;
   sock.onopen = () => {
     wsAttempt = 0;
-    setStatus("ready");
+    setStatus("ready — tap speak");
     clearInterval(pingInterval);
     // A dead-but-not-yet-closed socket looks open to the browser; a periodic
     // ping is what actually proves the backend is still there to answer.
@@ -225,7 +347,7 @@ function openSocket() {
     busy = false;
     render();
     const wait = Math.min(1000 * 2 ** wsAttempt++, 10000);
-    setStatus(`disconnected — reconnecting in ${Math.round(wait / 1000)}s…`);
+    setStatus(`connection lost — reconnecting in ${Math.round(wait / 1000)}s…`, "lost");
     setTimeout(connect, wait);
   };
   sock.onerror = () => sock.close(); // onerror always precedes onclose
@@ -235,7 +357,7 @@ connect();
 function handle(msg) {
   switch (msg.type) {
     case "mode":
-      setStatus(`${msg.mode.toLowerCase()} — consulting the texts…`);
+      setStatus(`${msg.mode.toLowerCase()} — consulting the texts…`, "thinking");
       turns.push({ who: "guru", mode: msg.mode, text: "", withheld: [] });
       render();
       break;
@@ -244,7 +366,7 @@ function handle(msg) {
       cited = [];
       break;
     case "sentence": {
-      setStatus("speaking…");
+      setStatus("the Guru is speaking…", "speaking");
       const g = lastGuru();
       if (g) g.text = `${g.text} ${msg.text}`.trim();
       if (msg.cited_ids && msg.cited_ids.length) {
@@ -267,11 +389,20 @@ function handle(msg) {
       cited = msg.ids;
       reflagCitedVerses();
       break;
-    case "done":
+    case "done": {
       busy = false;
-      setStatus("ready");
-      updateComposer();
+      // The backend has two ways of not answering: `refused: true` (the safety
+      // screen) and NO_BASIS_MESSAGE spoken as an ordinary sentence when no
+      // verse supports an answer. The second has no flag, so match its text.
+      const g = lastGuru();
+      if (g && msg.refused) g.note = "The Guru declined this question.";
+      else if (g && g.text.startsWith(NO_BASIS_PREFIX)) g.note = "No grounded answer — no verse supports one. Try rephrasing.";
+      if (g && g.note) setStatus(g.note, "refused");
+      else if (audible) setStatus("the Guru is speaking…", "speaking");
+      else settle();
+      render();
       break;
+    }
     case "pong":
       break; // keepalive reply — arriving at all is the point, nothing to do
     case "interrupted":
@@ -298,7 +429,8 @@ function render() {
     const withheld = t.withheld.map((w) =>
       `<div class="withheld">withheld — ${escapeHtml(w.reason)}: "${escapeHtml(w.text)}"</div>`
     ).join("");
-    return `<div class="turn guru"><div class="who">Guru${badge}</div>${body}${withheld}</div>`;
+    const note = t.note ? `<div class="note">${escapeHtml(t.note)}</div>` : "";
+    return `<div class="turn guru${t.note ? " ungrounded" : ""}"><div class="who">Guru${badge}</div>${body}${withheld}${note}</div>`;
   }).join("");
   el.log.scrollTop = el.log.scrollHeight;
   updateComposer();
@@ -319,8 +451,8 @@ function paintVerses() {
     const isCited = cited.includes(v.verse_id);
     const text = v.text.length > MAX_VERSE_CHARS ? v.text.slice(0, MAX_VERSE_CHARS) + "…" : v.text;
     const illustrates = v.illustrates ? " · illustration" : "";
-    return `<div class="verse${isCited ? " cited" : ""}">
-      <span class="ref">${escapeHtml(v.verse_id)}${illustrates}</span>
+    return `<div class="verse${isCited ? " cited" : ""}" data-id="${escapeHtml(v.verse_id)}">
+      <span class="ref">${escapeHtml(v.verse_id)}${illustrates} ›</span>
       <p>${escapeHtml(text)}</p>
     </div>`;
   }).join("");
@@ -345,12 +477,13 @@ function updateComposer() {
 const audioQueue = [];
 let currentAudio = null;
 
-function setAudible(on) { audible = on; updateComposer(); }
+function setAudible(on) { audible = on; updateComposer(); if (!on) settle(); }
 
 function playNext() {
   const url = audioQueue.shift();
   if (!url) { currentAudio = null; setAudible(false); return; }
   const a = new Audio(url);
+  a.volume = settings.volume;
   currentAudio = a;
   const advance = () => { if (currentAudio === a) playNext(); };
   a.onended = advance;
@@ -368,6 +501,7 @@ function speak(text, audioUrl) {
   if (typeof speechSynthesis === "undefined") return;
   const u = new SpeechSynthesisUtterance(text);
   u.rate = 0.95;
+  u.volume = settings.volume;
   u.onend = () => { if (!speechSynthesis.pending) setAudible(false); };
   speechSynthesis.speak(u); // the browser queues these for us
 }
@@ -405,7 +539,8 @@ el.interruptBtn.addEventListener("click", interrupt);
     let sum = 0;
     for (const v of buf) sum += (v - 128) ** 2;
     const rms = Math.sqrt(sum / buf.length) / 128;
-    loud = rms > 0.08 ? loud + 1 : 0;
+    if (settingsDlg.open) micMeter.value = rms; // live calibration aid
+    loud = rms > settings.bargeThreshold ? loud + 1 : 0;
     if (loud > 12 && audible) { loud = 0; interrupt(); }
     requestAnimationFrame(tick);
   })();
@@ -422,30 +557,38 @@ el.recBtn.addEventListener("click", async () => {
     return;
   }
   stopSpeaking();
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  } catch (err) {
+    console.error(err);
+    setStatus("microphone unavailable — check it is plugged in", "error");
+    return;
+  }
   const rec = new MediaRecorder(stream);
   const parts = [];
   rec.ondataavailable = (e) => parts.push(e.data);
   rec.onstop = async () => {
     stream.getTracks().forEach((t) => t.stop());
-    setStatus("transcribing…");
+    setStatus("transcribing…", "thinking");
     try {
       const form = new FormData();
       form.append("audio", new Blob(parts, { type: "audio/webm" }), "turn.webm");
       const r = await fetch(`${BACKEND_HTTP}/stt`, { method: "POST", body: form });
       if (!r.ok) throw new Error(`stt ${r.status}`);
       const { text } = await r.json();
-      setStatus("ready");
       if (text && text.trim()) ask(text.trim());
+      else setStatus("didn't catch that — tap speak and try again", "error");
     } catch (err) {
       console.error(err);
-      setStatus("transcription failed — try again");
+      setStatus("transcription failed — tap speak and try again", "error");
     }
   };
   recorder = rec;
   rec.start();
   recording = true;
   el.recBtn.textContent = "◼ stop";
+  setStatus("listening — tap stop when done", "listening");
   el.recBtn.classList.add("rec");
 });
 
@@ -455,7 +598,7 @@ function ask(text) {
   stopSpeaking();
   turns.push({ who: "student", text });
   busy = true;
-  setStatus("thinking…");
+  setStatus("thinking…", "thinking");
   ws.send(JSON.stringify({
     // Raw, not Number(): a Gita chapter is "2" but a Mahabharata parva is
     // "Udyoga", and Number("Udyoga") is NaN, which JSON.stringify writes as

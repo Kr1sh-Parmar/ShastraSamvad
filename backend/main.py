@@ -6,8 +6,7 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 
 from . import (citation_verifier, config, crossref, dialogue_manager, embed, llm,
                nli, prompt_builder, retriever, stt, tts, vad)
@@ -40,12 +39,12 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Shastra Samvad", lifespan=lifespan)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=config.CORS_ORIGINS,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+
+
+@app.get("/")
+async def ui():
+    """The kiosk UI. Served from here so the page and API share one origin."""
+    return FileResponse(config.ROOT / "frontend" / "kiosk.html")
 
 
 @app.get("/health")

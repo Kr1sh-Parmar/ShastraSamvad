@@ -2,8 +2,9 @@
 #
 # Lower bounds, not pins: these are the versions this was built and measured
 # against. The models themselves are not here — Ollama is installed separately
-# (see README), and sentence-transformers downloads the embedder and the NLI
-# cross-encoder named in backend/config.py on first use.
+# (see README), and scripts/07_fetch_models.py pulls the embedder, the NLI
+# cross-encoder and the Whisper weights into models/ (without it,
+# sentence-transformers downloads them from the hub on first use).
 
 # --- backend ---
 fastapi>=0.110
@@ -18,6 +19,8 @@ numpy>=1.26,<2               # faiss-cpu 1.9 is built against the 1.x ABI
 
 # --- speech in ---
 faster-whisper>=1.2          # decodes browser webm via PyAV, so no ffmpeg needed
+av<19                        # PyAV 19 dropped open(metadata_errors=), which faster-whisper 1.2.1 still passes
+silero-vad>=5.1               # backend/vad.py; ships the weights, no torch.hub download
 
 # --- data pipeline (scripts/01..03) ---
 pymupdf>=1.25                # the Gita PDF; `import fitz`

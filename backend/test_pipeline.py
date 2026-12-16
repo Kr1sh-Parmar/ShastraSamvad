@@ -502,3 +502,18 @@ def test_harm_to_others_is_refused():
 
 def test_ordinary_question_passes_through():
     assert dm.screen("how should I face my fear of failing", "COUNSEL") is None
+
+
+# --- speech round trip ---
+
+def test_piper_audio_transcribes_back():
+    # Piper's WAV must survive the trip intact: piped through stdout on Windows
+    # it was garbled (CRLF translation) yet still had a valid header, so only
+    # hearing it back catches that.
+    from . import stt, tts
+    if not tts.available():
+        pytest.skip("Piper not installed")
+    wav = tts.synth("Krishna teaches Arjuna to act without attachment.")
+    assert wav and wav[:4] == b"RIFF"
+    text = stt.transcribe(wav)["text"].lower()
+    assert "arjuna" in text and "attachment" in text, text

@@ -94,7 +94,7 @@ Things that catch people out:
 
 Test each link before adding the next, so a failure points at one cable.
 
-1. **Computer alone.** Run the backend and the Next.js page on the college
+1. **Computer alone.** Run the backend and open its page on the college
    computer ([GPU_COMPUTER_SETUP.md](GPU_COMPUTER_SETUP.md)). Nothing else is
    needed until this works.
 2. **Jetson and LCD alone.** Boot the Jetson with the LCD attached. Confirm
@@ -113,25 +113,20 @@ Test each link before adding the next, so a failure points at one cable.
      python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000
      ```
    - allow inbound TCP port 8000 in the computer's firewall.
-6. **Point the kiosk at the computer.** On the Jetson, edit line 135 of
-   `frontend/kiosk.html`:
-
-   ```js
-   const BACKEND_HTTP = "http://192.168.50.1:8000";   // the computer's address
-   ```
-
-   The backend only accepts browser requests from `localhost:3000` and
-   `localhost:3001` (`CORS_ORIGINS` in `backend/config.py`). Add the origin
-   the kiosk page is loaded from, or its requests will be blocked. If you
-   open the file directly its origin is `file://`, which browsers report as
-   `null`; serving the file from a small static server on the Jetson and
-   adding that address is cleaner.
+6. **Point the kiosk at the computer.** On the Jetson, open
+   `http://192.168.50.1:8000/` (the computer's address) in Chromium with
+   `--kiosk`. The backend serves the UI itself, so the page and the API share
+   one origin and no CORS setup is needed. Chromium blocks the mic on plain
+   HTTP from another machine, so also pass
+   `--unsafely-treat-insecure-origin-as-secure=http://192.168.50.1:8000`.
 7. **Check from the Jetson.** Open `http://<computer-ip>:8000/health` in
    Chromium. Every field should be true except `vad`.
 8. **Run the kiosk:**
 
    ```bash
-   chromium-browser --kiosk /path/to/frontend/kiosk.html
+   chromium-browser --kiosk \
+     --unsafely-treat-insecure-origin-as-secure=http://192.168.50.1:8000 \
+     http://192.168.50.1:8000/
    ```
 
    Ask a typed question first, then a spoken one.
@@ -145,7 +140,6 @@ or HTTPS. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
 |---|---|---|
 | 8000 | college computer | backend: `/chat` (WebSocket), `/stt`, `/tts`, `/texts`, `/health` |
 | 11434 | college computer | Ollama, used only by the backend on the same machine |
-| 3001 | college computer | Next.js dev page, only for testing on the computer itself |
 
 ## What this test proves and what it does not
 

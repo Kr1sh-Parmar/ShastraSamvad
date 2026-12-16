@@ -1,4 +1,6 @@
 """Every tunable in one place. Retune here, nowhere else."""
+import os
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -14,7 +16,19 @@ ID_MAP = INDEX / "id_map.json"
 CROSSREF_MAP = CROSSREF / "gita_to_mbh.json"
 
 # --- models ---
-EMBED_MODEL = "BAAI/bge-small-en-v1.5"
+# Weights live here once scripts/07_fetch_models.py has run, so the device
+# never touches the network. Each model below loads from its models/ dir when
+# present and falls back to the Hugging Face hub name when not, so a fresh dev
+# checkout still works before the fetch.
+MODELS = ROOT / "models"
+
+
+def _local(dirname: str, hub_name: str) -> str:
+    d = MODELS / dirname
+    return str(d) if d.is_dir() else hub_name
+
+
+EMBED_MODEL = _local("bge-small-en-v1.5", "BAAI/bge-small-en-v1.5")
 # NOT qwen3:4b (arch doc 12's first choice). It is a reasoning model: on these
 # rule-heavy prompts it spent 1800 tokens deliberating and emitted no answer at
 # all, and with think=false it wrote the deliberation into the reply instead.
@@ -30,12 +44,12 @@ LLM_KEEP_ALIVE = "30m"
 # switches to the in-process GGUF path below. Both are kept side by side so a
 # board can be brought up before the Ollama path is retired.
 LLM_USE_OLLAMA = True
-LLM_MODEL_PATH = ROOT / "models" / "phi4-mini-q4.gguf"
+LLM_MODEL_PATH = MODELS / "phi4-mini-q4.gguf"
 # 0 = pure CPU. The Jetson Orin Nano can offload layers to its Ampere GPU by
 # raising this — measure on-device before committing to a layer count, since GPU memory is shared with system RAM on the Orin Nano.
 LLM_GPU_LAYERS = 0
 LLM_CONTEXT_SIZE = 2048
-WHISPER_MODEL = "base"          # base.en on device
+WHISPER_MODEL = _local("faster-whisper-base", "base")  # base.en on device
 WHISPER_COMPUTE = "int8"        # CPU
 # faster-whisper is the dev/demo path (pip install, no separate build step).
 # whisper.cpp base.en on CPU is the architecture doc's actual STT engine for
@@ -43,7 +57,7 @@ WHISPER_COMPUTE = "int8"        # CPU
 # the Jetson Orin Nano. STT_USE_WHISPER_CPP switches stt.py to it; False
 # keeps faster-whisper unchanged for laptop development.
 STT_USE_WHISPER_CPP = False
-WHISPER_CPP_MODEL_PATH = ROOT / "models" / "ggml-base.en.bin"
+WHISPER_CPP_MODEL_PATH = MODELS / "ggml-base.en.bin"
 # Arch doc 4.1's VAD for endpointing and barge-in. The browser build does this
 # itself (page.jsx: RMS loudness over the mic stream) since it already owns
 # the mic and a JS-side threshold is free. A kiosk build with no browser in
@@ -65,7 +79,7 @@ VAD_MIN_SILENCE_MS = 700        # silence this long after speech = end of turn
 #   nli-MiniLM2-L6-H768       +0.087
 #   nli-distilroberta-base    +0.082
 #   nli-deberta-v3-xsmall     +0.027
-NLI_MODEL = "cross-encoder/nli-deberta-v3-small"
+NLI_MODEL = _local("nli-deberta-v3-small", "cross-encoder/nli-deberta-v3-small")
 # Keeps NLI_MODEL's ~400MB resident between turns by default — the same
 # tradeoff LLM_KEEP_ALIVE makes for the LLM, just smaller stakes here since
 # 400MB matters more on a shared-memory board than a laptop. True unloads it after
@@ -155,13 +169,12 @@ NO_BASIS_MESSAGE = (
 # tuning knob: /stt reads from the network into memory before Whisper sees it.
 MAX_AUDIO_BYTES = 8 * 1024 * 1024
 USE_BROWSER_TTS = False         # True falls back to the browser's speechSynthesis
-PIPER_BIN = ROOT / "piper" / "piper.exe"
+PIPER_BIN = ROOT / "piper" / ("piper.exe" if sys.platform == "win32" else "piper")
 PIPER_VOICE = ROOT / "piper" / "en_US-lessac-medium.onnx"
 
 # --- server ---
 PORT = 8000
-CORS_ORIGINS = ["http://localhost:3001", "http://127.0.0.1:3001",
-                "http://localhost:3000", "http://127.0.0.1:3000"]
+# The UI is served from this same origin (GET /), so no CORS is needed.
 
 # --- embedded deployment ---
 # Target board: NVIDIA Jetson Orin Nano (8GB Developer Kit). Every model
@@ -197,7 +210,8 @@ CORS_ORIGINS = ["http://localhost:3001", "http://127.0.0.1:3001",
 # and VAD_USE_SILERO all need to flip together. Leave it False for laptop
 # dev — that leaves every flag it would touch at the default already set
 # above, so nothing changes.
-EMBEDDED_MODE = False
+# Set by the Electron launcher (desktop/main.js): SHASTRA_EMBEDDED=1.
+EMBEDDED_MODE = os.environ.get("SHASTRA_EMBEDDED") == "1"
 
 if EMBEDDED_MODE:
     LLM_USE_OLLAMA = False

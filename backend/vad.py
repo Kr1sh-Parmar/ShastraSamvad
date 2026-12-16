@@ -37,9 +37,10 @@ _seen_enough_speech = False
 def _load_model():
     global _model
     if _model is None:
-        import torch
-        _model, _ = torch.hub.load(
-            repo_or_dir="snakers4/silero-vad", model="silero_vad")
+        # The pip package ships the weights; torch.hub.load would download
+        # them on first run, which the offline device cannot do.
+        from silero_vad import load_silero_vad
+        _model = load_silero_vad()
     return _model
 
 

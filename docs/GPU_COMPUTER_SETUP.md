@@ -35,7 +35,7 @@ driver version; you will record them with every measurement.
 - Python 3.10 or newer
 - git
 - [Ollama](https://ollama.com/download)
-- Node.js, only if you want the Next.js frontend (`kiosk.html` needs nothing)
+- Node.js, for the Electron desktop shell in `desktop/`
 
 ## 3. Get the code and Python packages
 
@@ -120,22 +120,20 @@ seconds cold for the embedder alone). Wait for "Application startup
 complete", then open `http://localhost:8000/health`. Every field should be
 true except `vad`, which stays false unless `VAD_USE_SILERO` is on.
 
-## 8. Start a frontend
+## 8. Open the app
 
-Use the Next.js app first. Its address is the one the backend allows:
+Either open `http://127.0.0.1:8000/` in a browser **on the same computer**
+(the backend serves the UI), or run the desktop app, which starts the backend
+for you:
 
 ```powershell
-cd frontend
+cd desktop
 npm install
-npm run dev
+npm start
 ```
 
-Open `http://localhost:3001` **on the same computer**. Browsers only allow
-microphone access on `localhost` or HTTPS, and the backend only accepts
-requests from `localhost:3000` and `localhost:3001` (`CORS_ORIGINS`). Opening
-the page from another machine over the network will break the mic.
-
-Once that works, try `frontend/kiosk.html`.
+Browsers only allow microphone access on `localhost` or HTTPS, so opening the
+page from another machine over the network will break the mic.
 
 ## What runs on the GPU
 

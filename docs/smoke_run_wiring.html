@@ -137,14 +137,14 @@ sequenceDiagram
     <h2>Bring-up order</h2>
     <div class="card">
       <ol>
-        <li><strong>Computer alone.</strong> Backend and Next.js page on the college computer. Nothing else until this works.</li>
+        <li><strong>Computer alone.</strong> Backend and its page on the college computer. Nothing else until this works.</li>
         <li><strong>Jetson and LCD alone.</strong> Picture at the right size, touch moves the pointer.</li>
         <li><strong>Audio on the Jetson.</strong> Record and play a clip through the codec and speaker.</li>
         <li><strong>Network.</strong> If the college network isolates devices, use a direct Ethernet cable with fixed addresses, for example 192.168.50.1 and 192.168.50.2. Ping the computer from the Jetson.</li>
         <li><strong>Open the backend.</strong> Start it with <code>--host 0.0.0.0 --port 8000</code> and allow inbound TCP 8000 in the firewall.</li>
-        <li><strong>Point the kiosk at the computer.</strong> Set <code>BACKEND_HTTP</code> on line 135 of <code>frontend/kiosk.html</code> to the computer&rsquo;s address, and add the page&rsquo;s origin to <code>CORS_ORIGINS</code> in <code>backend/config.py</code>.</li>
+        <li><strong>Point the kiosk at the computer.</strong> The backend serves the UI itself, so the Jetson just opens <code>http://192.168.50.1:8000/</code>. No CORS setup is needed.</li>
         <li><strong>Check.</strong> Open <code>http://&lt;computer-ip&gt;:8000/health</code> from the Jetson. All true except <code>vad</code>.</li>
-        <li><strong>Run.</strong> <code>chromium-browser --kiosk frontend/kiosk.html</code>. Typed question first, then spoken.</li>
+        <li><strong>Run.</strong> <code>chromium-browser --kiosk --unsafely-treat-insecure-origin-as-secure=http://192.168.50.1:8000 http://192.168.50.1:8000/</code>. Typed question first, then spoken.</li>
       </ol>
     </div>
   </section>
