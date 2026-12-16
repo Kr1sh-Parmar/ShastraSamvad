@@ -48,7 +48,12 @@ LLM_MODEL_PATH = MODELS / "phi4-mini-q4.gguf"
 # 0 = pure CPU. The Jetson Orin Nano can offload layers to its Ampere GPU by
 # raising this — measure on-device before committing to a layer count, since GPU memory is shared with system RAM on the Orin Nano.
 LLM_GPU_LAYERS = 0
-LLM_CONTEXT_SIZE = 2048
+# 4096, not 2048: a first COUNSEL turn is ~1550 prompt tokens + MAX_TOKENS 400,
+# and a TEACH turn after one exchange measured 2270 — llama.cpp then raised
+# "Requested tokens exceed context window" and the turn died (Ollama silently
+# truncates, which hid it on the laptop). Cost: phi4-mini's f16 KV cache is
+# ~128KB/token, so +2048 tokens = ~256MB on the Orin Nano's shared 8GB.
+LLM_CONTEXT_SIZE = 4096
 WHISPER_MODEL = _local("faster-whisper-base", "base")  # base.en on device
 WHISPER_COMPUTE = "int8"        # CPU
 # faster-whisper is the dev/demo path (pip install, no separate build step).

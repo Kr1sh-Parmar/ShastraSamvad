@@ -713,3 +713,53 @@ def test_a_barged_in_llama_stream_stops_at_the_next_token(monkeypatch):
     llm._llama_stream_worker([], q, stop)
     assert [q.get(), q.get()] == ["a", None] and closed
     assert not llm._llama_lock.locked()
+
+
+# --- turn and /mic robustness ---
+
+def test_a_turn_that_raises_still_ends_the_turn_for_the_client(monkeypatch):
+    import asyncio
+    from . import main
+
+    async def boom(ws, msg, state):
+        raise RuntimeError("Requested tokens exceed context window")
+
+    class WS:
+        def __init__(self):
+            self.sent = []
+
+        async def send_json(self, m):
+            self.sent.append(m)
+
+    monkeypatch.setattr(main, "_run_turn", boom)
+    monkeypatch.setattr(main.tts, "available", lambda: False)
+    ws = WS()
+    asyncio.run(main._guarded_turn(ws, {}, {}))
+    assert ws.sent[-1] == {"type": "done"}
+    assert any(m.get("text") == main.TURN_FAILED_MESSAGE for m in ws.sent)
+
+
+def test_mic_barges_in_once_and_scores_every_slice_of_a_big_frame(monkeypatch):
+    from fastapi.testclient import TestClient
+    from . import main
+    scored = []
+    monkeypatch.setattr(main.config, "VAD_USE_SILERO", True)
+    monkeypatch.setattr(main.vad, "reset", lambda: None)
+    monkeypatch.setattr(main.vad, "is_speech", lambda b: scored.append(len(b)) or True)
+    # the 21st window ends the turn, so every event up to it can be read back
+    monkeypatch.setattr(main.vad, "detect_endpoint", lambda b: len(scored) == 21)
+    monkeypatch.setattr(main.stt, "transcribe", lambda a: {"text": "hi", "segments": []})
+    with TestClient(main.app).websocket_connect("/mic") as ws:   # no lifespan: no models
+        ws.send_text('{"audible": true}')
+        ws.send_bytes(b"\0" * main._VAD_FRAME_BYTES * 8)          # 8 windows in one frame
+        ws.send_bytes(b"\0" * main._VAD_FRAME_BYTES * 8)
+        ws.send_text('{"audible": false}')
+        ws.send_text('{"audible": true}')
+        ws.send_bytes(b"\0" * main._VAD_FRAME_BYTES * 4)
+        ws.send_bytes(b"\0" * main._VAD_FRAME_BYTES)
+        events = []
+        while not events or events[-1]["type"] != "transcription":
+            events.append(ws.receive_json())
+    # one barge_in per stretch of Guru speech, not one every 3 speech chunks
+    assert [e["type"] for e in events] == ["barge_in", "barge_in", "transcription"]
+    assert scored == [main._VAD_FRAME_BYTES] * 21

@@ -1,6 +1,7 @@
 """FastAPI orchestrator: the async loop tying the stages together (arch doc 4.10)."""
 import asyncio
 import json
+import traceback
 import uuid
 from collections import OrderedDict
 from contextlib import asynccontextmanager
@@ -304,6 +305,30 @@ async def _emit_sentence(ws: WebSocket, sentence: str, verses: list[dict],
     await _send_sentence(ws, clean, result["cited_ids"])
 
 
+TURN_FAILED_MESSAGE = "Forgive me, something went wrong on my side. Please ask again."
+
+
+async def _guarded_turn(ws: WebSocket, msg: dict, state: dict) -> None:
+    """A turn that raises must still end the turn for the client.
+
+    Unguarded, the exception sat unretrieved on the task and no "done" was
+    ever sent, so the kiosk waited forever (smoke_chat timed out at 300s when
+    llama.cpp overflowed its context). Cancellation (barge-in) passes through.
+    """
+    try:
+        await _run_turn(ws, msg, state)
+    except (asyncio.CancelledError, WebSocketDisconnect):
+        raise
+    except Exception:
+        traceback.print_exc()
+        try:
+            await _send_sentence(ws, TURN_FAILED_MESSAGE, [])
+            await ws.send_json({"type": "citations", "ids": []})
+            await ws.send_json({"type": "done"})
+        except Exception:
+            pass                      # socket already gone; nothing to tell
+
+
 @app.websocket("/chat")
 async def chat(ws: WebSocket):
     await ws.accept()
@@ -327,12 +352,15 @@ async def chat(ws: WebSocket):
             if msg.get("type") == "ask":
                 if turn and not turn.done():
                     turn.cancel()
-                turn = asyncio.create_task(_run_turn(ws, msg, state))
+                turn = asyncio.create_task(_guarded_turn(ws, msg, state))
     except WebSocketDisconnect:
         pass
     finally:
         if turn and not turn.done():
             turn.cancel()
+
+
+_VAD_FRAME_BYTES = 512 * 2       # PCM16: vad.py's 512-sample window
 
 
 @app.websocket("/mic")
@@ -359,11 +387,13 @@ async def mic(ws: WebSocket):
     chunks: list[bytes] = []
     consecutive_speech = 0
     audible = False
+    barged = False        # one barge_in per stretch of Guru speech, not one per 3 chunks
 
     def _reset_turn():
-        nonlocal chunks, consecutive_speech
+        nonlocal chunks, consecutive_speech, barged
         chunks = []
         consecutive_speech = 0
+        barged = False
         vad.reset()
 
     try:
@@ -374,23 +404,28 @@ async def mic(ws: WebSocket):
 
             raw = frame.get("bytes")
             if raw is not None:
-                chunks.append(raw)
-                if vad.is_speech(raw):
-                    consecutive_speech += 1
-                    # Sustained, not a single chunk, the same reasoning as
-                    # page.jsx's 12-consecutive-loud-frames RMS gate: one
-                    # speech-probable 32ms chunk is noise, not a barge-in.
-                    if consecutive_speech >= 3 and audible:
-                        await ws.send_json({"type": "barge_in"})
+                # vad.py scores exactly 512 samples and truncates anything
+                # longer, so a client sending bigger frames lost most of its
+                # audio to the VAD. Score every 512-sample slice instead.
+                for i in range(0, len(raw), _VAD_FRAME_BYTES):
+                    piece = raw[i:i + _VAD_FRAME_BYTES]
+                    chunks.append(piece)
+                    if vad.is_speech(piece):
+                        consecutive_speech += 1
+                        # Sustained, not a single chunk, the same reasoning as
+                        # page.jsx's 12-consecutive-loud-frames RMS gate: one
+                        # speech-probable 32ms chunk is noise, not a barge-in.
+                        if consecutive_speech >= 3 and audible and not barged:
+                            await ws.send_json({"type": "barge_in"})
+                            barged = True
+                    else:
                         consecutive_speech = 0
-                else:
-                    consecutive_speech = 0
 
-                if vad.detect_endpoint(raw):
-                    audio = b"".join(chunks)
-                    result = await asyncio.to_thread(stt.transcribe, audio)
-                    await ws.send_json({"type": "transcription", "text": result["text"]})
-                    _reset_turn()
+                    if vad.detect_endpoint(piece):
+                        audio = b"".join(chunks)
+                        result = await asyncio.to_thread(stt.transcribe, audio)
+                        await ws.send_json({"type": "transcription", "text": result["text"]})
+                        _reset_turn()
                 continue
 
             text = frame.get("text")
@@ -402,6 +437,7 @@ async def mic(ws: WebSocket):
                 continue
             if "audible" in signal:
                 audible = bool(signal["audible"])
+                barged = False            # a new stretch of speech may be barged once
             if signal.get("reset"):
                 _reset_turn()
     except WebSocketDisconnect:
