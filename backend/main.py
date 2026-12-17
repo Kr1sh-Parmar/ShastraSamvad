@@ -65,29 +65,6 @@ async def health():
     }
 
 
-@app.get("/texts")
-async def texts():
-    """Chapter / parva list for the pickers."""
-    out: dict[str, dict] = {}
-    for r in retriever.all_records():
-        src = out.setdefault(r["source"], {"source": r["source"], "chapters": {}})
-        if r["source"] == "Gita":
-            key, order = r.get("chapter"), r.get("chapter")
-        else:
-            # By book number, not alphabetically: a reader picks the Adi Parva
-            # to start at the beginning, and sorting by name opens with Adi,
-            # Anusasana, Asramavasika — books 1, 13 and 15.
-            key, order = r.get("parva"), r.get("book")
-        if key is not None:
-            src["chapters"].setdefault(key, order)
-    return [
-        {"source": s["source"],
-         "chapters": [c for c, _ in sorted(s["chapters"].items(),
-                                           key=lambda kv: (kv[1] is None, kv[1]))]}
-        for s in out.values()
-    ]
-
-
 @app.get("/verse/{verse_id}")
 async def verse(verse_id: str):
     rec = retriever.get(verse_id)
@@ -404,6 +381,16 @@ async def chat(ws: WebSocket):
                 if turn and not turn.done():
                     turn.cancel()
                 await ws.send_json({"type": "interrupted"})
+                continue
+            # "New conversation": forget the lesson, the topic and the history.
+            # The state is cleared in place, so a turn still winding down
+            # cannot write into a fresh dict nobody reads.
+            if msg.get("type") == "reset":
+                if turn and not turn.done():
+                    turn.cancel()
+                state.clear()
+                state.update(dialogue_manager.new_state())
+                await ws.send_json({"type": "reset"})
                 continue
             if msg.get("type") == "ask":
                 if turn and not turn.done():
