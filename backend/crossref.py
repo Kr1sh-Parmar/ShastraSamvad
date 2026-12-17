@@ -40,6 +40,7 @@ def expand(verse_ids: list[str], limit: int = 2, query: str | None = None,
                 seen.add(rec["id"])
                 out.append({"verse_id": rec["id"], "text": rec["text"],
                             "score": link["score"], "source": rec["source"],
+                            "ref": rec.get("ref", rec["id"]),
                             "illustrates": vid})
             if len(out) >= limit:
                 return out

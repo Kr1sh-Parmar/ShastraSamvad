@@ -797,10 +797,16 @@ def test_counsel_respects_the_source_picker():
         assert hits and all(h["source"] == src for h in hits), src
 
 
-def test_the_picked_text_gives_way_only_when_it_barely_speaks_to_the_question():
+def test_a_named_text_answers_from_its_passages_that_name_the_person():
+    # Dense search alone found 1 Gita chunk for Bhishma in 218 candidates and
+    # had to top up from the Mahabharata. Keyword search finds the Gita's own
+    # (1.10, 2.4, 11.26): asked within the Gita, those are the right answer.
     from . import retriever
     hits = retriever.search("who is Bhishma", "DOUBT", {"source": "Gita"})
-    assert any(h["source"] == "Mahabharata" for h in hits)
+    assert sum("Bhishma" in h["text"] for h in hits) >= len(hits) // 2
+    # With no text named, the Mahabharata, which tells his life, answers.
+    hits = retriever.search("who is Bhishma", "DOUBT", {"scope": None})
+    assert hits[0]["source"] == "Mahabharata"
 
 
 def test_a_mapped_question_is_never_refused_as_off_topic():
@@ -886,3 +892,25 @@ def test_with_no_text_named_a_life_question_is_answered_from_the_gita_first():
     hits = retriever.search("should i cheat in my exam", "COUNSEL", {"scope": None})
     assert hits[0]["source"] == "Gita"
     assert sum(h["source"] == "Gita" for h in hits) >= len(hits) // 2
+
+
+# --- hybrid retrieval ------------------------------------------------------------
+
+def test_keyword_search_finds_the_passages_that_say_a_rare_name():
+    from . import retriever
+    retriever.all_records()
+    ids = [retriever._records[i]["id"] for i in retriever._keyword("Ekalavya thumb", 10)]
+    assert any(i.startswith("mbh_adi_134") for i in ids)
+    assert retriever._keyword("the and of", 10) == []      # stopwords only
+
+
+def test_rank_fusion_rewards_agreement_between_the_lists():
+    from . import retriever
+    assert retriever._fuse([1, 2, 3], [3, 4])[0] == 3
+    assert set(retriever._fuse([1], [2])) == {1, 2}
+
+
+def test_every_hit_carries_a_readable_reference():
+    from . import retriever
+    hit = retriever.search("what is karma yoga", "DOUBT", {"scope": "Gita"})[0]
+    assert "Bhagavad-gita" in hit["ref"]

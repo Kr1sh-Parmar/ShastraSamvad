@@ -13,6 +13,7 @@ CROSSREF = DATA / "crossref"
 CORPUS_JSONL = CHUNKS / "corpus.jsonl"
 FAISS_INDEX = INDEX / "corpus.faiss"
 ID_MAP = INDEX / "id_map.json"
+FTS_INDEX = INDEX / "corpus_fts.db"   # keyword index, built on first use
 CROSSREF_MAP = CROSSREF / "gita_to_mbh.json"
 
 # --- models ---

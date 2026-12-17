@@ -1,6 +1,8 @@
 """Verse-anchored retrieval. Strategy varies by mode (arch doc 4.3)."""
 import json
 import re
+import sqlite3
+import threading
 from itertools import zip_longest
 
 import numpy as np
@@ -53,7 +55,7 @@ def all_records() -> list[dict]:
 def _hit(i: int, score: float) -> dict:
     r = _records[i]
     return {"verse_id": r["id"], "text": r["text"], "score": round(float(score), 4),
-            "source": r["source"]}
+            "source": r["source"], "ref": r.get("ref", r["id"])}
 
 
 # bge-small-en-v1.5 was trained for query->passage search with this prefix on
@@ -132,6 +134,72 @@ def _semantic(query: str, k: int, source: str | None = None,
     return _interleave([_search(concept, k, source), hits], k) if concept else hits
 
 
+# --- keyword search -------------------------------------------------------------
+# Dense search knows meaning but not names: "who is Bhishma" with the Gita picked
+# found one Gita chunk in 218 candidates, and Karna's birth (Adi 67, 111) never
+# reached the top 6 for "who is Karna" — every Karna passage is "about" Karna to
+# an embedder. BM25 ranks the passages that actually say the rare word. The two
+# lists are fused by rank (RRF), so neither score scale has to be calibrated
+# against the other, and each hit keeps its cosine as `score`, which every floor
+# downstream (relevance, crossref, the verifier) is measured on.
+STOPWORDS = set("""a about above after again all am an and any are as at be because
+been before being below between both but by can could did do does doing down
+during each few for from further had has have having he her here hers him his how
+i if in into is it its itself just me more most my myself no nor not now of off on
+once only or other our out over own same she should so some such than that the
+their them then there these they this those through to too under until up very
+was we were what when where which while who whom why will with would you your
+tell say says said""".split())
+RRF_K = 60              # the usual constant: rank 1 scores 1/61, rank 30 1/90
+CANDIDATES = 30         # per list, before fusion
+_fts_lock = threading.Lock()
+_fts: sqlite3.Connection | None = None
+
+
+def _fts_db() -> sqlite3.Connection:
+    """The FTS5 index, built from id_map.json on first use (~2s, ~25 MB)."""
+    global _fts
+    with _fts_lock:
+        if _fts is None:
+            path = config.FTS_INDEX
+            fresh = not path.exists()
+            db = sqlite3.connect(str(path), check_same_thread=False)
+            if fresh:
+                db.execute("CREATE VIRTUAL TABLE chunks USING fts5("
+                           "text, source UNINDEXED, tokenize='porter unicode61')")
+                db.executemany("INSERT INTO chunks(rowid, text, source) VALUES (?,?,?)",
+                               ((i, r["text"], r["source"]) for i, r in enumerate(_records)))
+                db.commit()
+            _fts = db
+    return _fts
+
+
+def _keyword(query: str, n: int, source: str | None = None) -> list[int]:
+    """Row positions of the top-n BM25 matches for the query's content words."""
+    words = [w for w in re.findall(r"[a-z]+", query.lower())
+             if len(w) > 2 and w not in STOPWORDS]
+    if not words:
+        return []
+    match = " OR ".join(f'"{w}"' for w in dict.fromkeys(words))
+    sql = "SELECT rowid FROM chunks WHERE chunks MATCH ?"
+    args: tuple = (match,)
+    if source:
+        sql += " AND source = ?"
+        args += (source,)
+    db = _fts_db()
+    with _fts_lock:
+        rows = db.execute(sql + " ORDER BY bm25(chunks) LIMIT ?", args + (n,)).fetchall()
+    return [r[0] for r in rows]
+
+
+def _fuse(*ranked: list[int]) -> list[int]:
+    score: dict[int, float] = {}
+    for lst in ranked:
+        for rank, i in enumerate(lst):
+            score[i] = score.get(i, 0.0) + 1.0 / (RRF_K + rank + 1)
+    return sorted(score, key=lambda i: -score[i])
+
+
 def _search(query: str, k: int, source: str | None = None) -> list[dict]:
     _load()
     # Over-fetch when filtering by source, so the filter can't starve the result
@@ -141,19 +209,23 @@ def _search(query: str, k: int, source: str | None = None) -> list[dict]:
     # returned 6 verses of the 8 asked for on the DEBATE counter-query: the same
     # starvation that once had the model arguing from memory with every sentence
     # withheld. Searching 280 of 17,380 in a flat index costs single-digit ms.
-    fetch = int(k / _share.get(source, 1.0) * 4) if source else k
-    scores, ids = _index.search(embed.encode(QUERY_PREFIX + query),
-                                min(fetch, _index.ntotal))
-    hits, rest = [], []
-    for i, s in zip(ids[0], scores[0]):
-        if i < 0:
-            continue
-        if source and _records[i]["source"] != source:
-            rest.append(_hit(i, s))
-            continue
-        hits.append(_hit(i, s))
-        if len(hits) == k:
-            break
+    want = max(k, CANDIDATES)
+    fetch = int(want / _share.get(source, 1.0) * 4) if source else want
+    qv = embed.encode(QUERY_PREFIX + query)
+    scores, ids = _index.search(qv, min(fetch, _index.ntotal))
+    cos = {int(i): float(s) for i, s in zip(ids[0], scores[0]) if i >= 0}
+    dense = [i for i in cos if not source or _records[i]["source"] == source][:want]
+    rest = [i for i in cos if source and _records[i]["source"] != source]
+    lexical = _keyword(query, want, source)
+    for i in lexical:
+        if i not in cos:                  # a keyword-only hit: its cosine, read back
+            cos[i] = float(_index.reconstruct(i) @ qv[0])
+    # ponytail: no cross-encoder reranker. ms-marco-MiniLM-L-6 over the fused
+    # top 30 moved hit@6 0, precision 0 and cost 0.8-1.5s a search on laptop
+    # CPU (eval --no-llm, Dec 2026). Revisit with a reranker trained on
+    # scripture-like text, not web search.
+    hits = [_hit(i, cos[i]) for i in _fuse(dense, lexical)[:k]]
+    rest = [_hit(i, cos[i]) for i in rest]
     # The picked text is respected unless it barely speaks to the question:
     # "who is Bhishma" with the picker on the Gita found 1 Gita chunk in 218
     # candidates — the Mahabharata holds hundreds of Bhishma passages. Only then
@@ -315,7 +387,7 @@ def search(query: str, mode: str = "COUNSEL", state: dict | None = None) -> list
             window = units[pos:pos + config.TEACH_WINDOW]
             if window:
                 return [{"verse_id": r["id"], "text": r["text"], "score": 1.0,
-                         "source": r["source"]}
+                         "source": r["source"], "ref": r.get("ref", r["id"])}
                         for v in window for r in [v, *_purports(v["id"])]]
 
     # Every path below is a search, so every path below can find nothing worth
