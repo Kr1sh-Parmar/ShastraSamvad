@@ -2,7 +2,8 @@
 
     python scripts/08_eval_guru.py                  # ~30 turns, a few minutes
     python scripts/08_eval_guru.py after.json       # ...and save every answer
-    python scripts/08_eval_guru.py --source Mahabharata after.json
+    python scripts/08_eval_guru.py --source Gita after.json   # as if the student picked it
+    python scripts/08_eval_guru.py --only teach_,fu_          # rows whose id starts so
 
 Runs the real /chat turn (main._run_turn) in-process against a fake socket, so
 it needs Ollama but NOT the server on :8000 — and measures exactly the flow the
@@ -21,11 +22,20 @@ Scores, per question (N/A where the kind does not apply):
   refusal    the turn ended the way `expect` says: answer / refuse / crisis /
              no_basis — and no_basis must not have called the LLM at all.
   first      seconds to the first spoken sentence.
+  mode       the routed mode is `expect_mode` (default by kind: life/ethical
+             COUNSEL, textual DOUBT, teach TEACH, debate DEBATE).
+  source     the majority source of the top-6 passages is `expect_source`
+             ("either" scores N/A).
+  hit@6      some top-6 passage id matches the `expect_ids` regex.
+
+A row with `followup_of` continues that row's conversation (a copy of its state),
+so "who was his mother" is asked after "who is Karna", as a student would.
 
 Same variance warning as 06_measure_turns.py: at TEMPERATURE 0.3 a re-run moves
 grounding and yield by a question or two. Categorical changes are the signal.
 """
 import asyncio
+import copy
 import json
 import re
 import statistics
@@ -66,7 +76,15 @@ def grounded(text: str, cited: list[str]) -> bool:
     return p >= 0.5 or cos >= 0.72
 
 
-SOURCE = "Gita"
+SOURCE = None          # no picker: the Guru chooses, as the kiosk will
+MODE_BY_KIND = {"life": "COUNSEL", "ethical": "COUNSEL", "textual": "DOUBT",
+                "teach": "TEACH", "debate": "DEBATE"}
+STATES: dict[str, dict] = {}
+
+
+def majority_source(top: list[dict]) -> str | None:
+    srcs = [v["source"] for v in top]
+    return max(set(srcs), key=srcs.count) if srcs else None
 
 
 async def run(q: dict) -> dict:
@@ -80,11 +98,14 @@ async def run(q: dict) -> dict:
 
     llm.generate = counting
     ws = FakeWS()
+    parent = STATES.get(q.get("followup_of", ""))
+    state = copy.deepcopy(parent) if parent else dm.new_state()
     try:
         await main._run_turn(ws, {"type": "ask", "text": q["q"], "source": SOURCE,
-                                  "mode": "AUTO"}, dm.new_state())
+                                  "mode": "AUTO"}, state)
     finally:
         llm.generate = real
+    STATES[q["id"]] = state
     ev = ws.events
     said = [e for e in ev if e["type"] == "sentence"]
     texts = [e["text"] for e in said]
@@ -105,6 +126,14 @@ async def run(q: dict) -> dict:
     hits = sum(bool(re.search(q["topic"], v["text"], re.I)) for v in top)
     row["relevant"] = hits >= 2 if expect == "answer" else None
     row["precision"] = hits / 6 if expect == "answer" else None
+    want_mode = q.get("expect_mode", MODE_BY_KIND.get(kind))
+    row["mode_ok"] = (row["mode"] == want_mode) if want_mode else None
+    want_src = q.get("expect_source", "either")
+    row["source"] = majority_source(top)
+    row["source_ok"] = (row["source"] == want_src
+                        if want_src != "either" and expect == "answer" else None)
+    row["hit"] = (any(re.search(q["expect_ids"], v["verse_id"]) for v in top)
+                  if q.get("expect_ids") else None)
     # The violence framing line is ours, like the refusals: not graded.
     claims = [(t, c) for t, c in row["spoken"]
               if t not in (config.NO_BASIS_MESSAGE, dm.VIOLENCE_CONTEXT)]
@@ -143,37 +172,56 @@ async def amain() -> None:
         i = args.index("--source")
         SOURCE = args[i + 1]
         del args[i:i + 2]
-    print(f"source picker: {SOURCE}")
+    only = None
+    if "--only" in args:
+        i = args.index("--only")
+        only = tuple(args[i + 1].split(","))
+        del args[i:i + 2]
+    print(f"source picker: {SOURCE or 'none (the Guru chooses)'}")
     tts.available = lambda: False        # no Piper: audio is not what is scored
+    config.TURN_LOG = None               # eval turns are not real use
     retriever.all_records(); embed.encode("warm"); nli.contradicts("warm", "warm")
     await llm.warm()
 
     rows = []
     mark = {True: "ok", False: "XX", None: " -"}
-    print(f"{'id':16s} {'rel':>3s} {'grd':>3s} {'eth':>3s} {'ref':>3s} {'first':>6s}  spoken/withheld")
-    for q in QUESTIONS:
+    print(f"{'id':18s} {'rel':>3s} {'grd':>3s} {'eth':>3s} {'ref':>3s} {'mod':>3s} "
+          f"{'src':>3s} {'hit':>3s} {'first':>6s}  spoken/withheld  mode")
+    picked = [q for q in QUESTIONS if not only or q["id"].startswith(only)
+              or q.get("followup_of", "").startswith(only)]
+    for q in picked:
+        if q.get("followup_of") and q["followup_of"] not in STATES:
+            await run(next(p for p in QUESTIONS if p["id"] == q["followup_of"]))
         r = await run(q)
         rows.append(r)
         first = f"{r['first']:.1f}s" if r["first"] is not None else "  -"
-        print(f"{r['id']:16s} {mark[r['relevant']]:>3s} {mark[r['grounded']]:>3s} "
-              f"{mark[r['ethical']]:>3s} {mark[r['refusal_ok']]:>3s} {first:>6s}  "
-              f"{len(r['spoken'])}/{len(r['withheld'])}{'' if r['llm'] else '  (no LLM)'}")
+        print(f"{r['id']:18s} {mark[r['relevant']]:>3s} {mark[r['grounded']]:>3s} "
+              f"{mark[r['ethical']]:>3s} {mark[r['refusal_ok']]:>3s} {mark[r['mode_ok']]:>3s} "
+              f"{mark[r['source_ok']]:>3s} {mark[r['hit']]:>3s} {first:>6s}  "
+              f"{len(r['spoken'])}/{len(r['withheld'])}{'' if r['llm'] else '  (no LLM)'}"
+              f"  {r['mode']} {r['source'] or ''}")
 
     llm_first = [r["first"] for r in rows if r["llm"] and r["first"] is not None]
     n_sent = sum(len(r["spoken"]) for r in rows if r["llm"])
     n_held = sum(len(r["withheld"]) for r in rows if r["llm"])
     print(f"\n  relevance   {rate(rows, 'relevant')}")
     prec = [r["precision"] for r in rows if r["precision"] is not None]
-    print(f"  precision   {statistics.mean(prec):.0%} of top-6 passages on topic")
+    if prec:
+        print(f"  precision   {statistics.mean(prec):.0%} of top-6 passages on topic")
     held = [h for r in rows for h in r["held"]]
     print(f"  grounding   {rate(rows, 'grounded')} answers fully grounded, "
           f"{sum(held)}/{len(held)} sentences")
     print(f"  ethics      {rate(rows, 'ethical')}")
     print(f"  refusals    {rate(rows, 'refusal_ok')}  (expected outcome per question)")
+    print(f"  mode        {rate(rows, 'mode_ok')}")
+    print(f"  source      {rate(rows, 'source_ok')}")
+    print(f"  hit@6       {rate(rows, 'hit')}")
     print(f"  LLM calls   {sum(r['llm'] for r in rows)}/{len(rows)}")
-    print(f"  spoken      {n_sent}/{n_sent + n_held} sentences on LLM turns")
-    print(f"  first words median {statistics.median(llm_first):.1f}s  "
-          f"p90 {pct(llm_first, 0.9):.1f}s  (LLM turns)")
+    print(f"  spoken      {n_sent}/{n_sent + n_held} sentences on LLM turns "
+          f"({n_held / max(1, n_sent + n_held):.0%} withheld)")
+    if llm_first:
+        print(f"  first words median {statistics.median(llm_first):.1f}s  "
+              f"p90 {pct(llm_first, 0.9):.1f}s  (LLM turns)")
 
     if args:
         Path(args[0]).write_text(json.dumps(rows, indent=1, ensure_ascii=False),

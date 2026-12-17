@@ -1,6 +1,7 @@
 """FastAPI orchestrator: the async loop tying the stages together (arch doc 4.10)."""
 import asyncio
 import json
+import time
 import traceback
 import uuid
 from collections import OrderedDict
@@ -208,6 +209,31 @@ async def _run_turn(ws: WebSocket, msg: dict, state: dict) -> None:
     query = (msg.get("text") or "").strip()
     if not query:
         return
+    t0 = time.perf_counter()
+    log = {"query": query, "t": {}}
+    try:
+        await _turn(ws, msg, state, query, log, t0)
+    finally:
+        log["t"]["total"] = round(time.perf_counter() - t0, 3)
+        _log_turn(log)
+
+
+def _log_turn(row: dict) -> None:
+    """One JSON line per turn, so real use can become eval rows. Never fails a turn."""
+    if not config.TURN_LOG:
+        return
+    try:
+        config.TURN_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with config.TURN_LOG.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+async def _turn(ws: WebSocket, msg: dict, state: dict, query: str, log: dict,
+                t0: float) -> None:
+    def mark(stage: str) -> None:
+        log["t"][stage] = round(time.perf_counter() - t0, 3)
 
     state["source"] = msg.get("source") or state.get("source")
     state["chapter"] = _unit(msg.get("chapter")) or state.get("chapter")
@@ -215,10 +241,13 @@ async def _run_turn(ws: WebSocket, msg: dict, state: dict) -> None:
 
     routed = dialogue_manager.route(query, state)
     mode, state = routed["mode"], routed["state"]
+    log["mode"] = mode
+    mark("route")
     await ws.send_json({"type": "mode", "mode": mode})
 
     refusal = dialogue_manager.screen(query, mode)
     if refusal:
+        log["refused"] = True
         await ws.send_json({"type": "verses", "items": []})
         await _send_sentence(ws, refusal, [])
         await ws.send_json({"type": "citations", "ids": []})
@@ -233,6 +262,8 @@ async def _run_turn(ws: WebSocket, msg: dict, state: dict) -> None:
         crossref.expand, [v["verse_id"] for v in verses], 2,
         None if lesson else query, min((v["score"] for v in verses), default=0.0)
     )
+    log["verses"] = [v["verse_id"] for v in verses]
+    mark("retrieve")
     await ws.send_json({"type": "verses", "items": verses})
 
     if mode == "TEACH" and verses:
@@ -247,7 +278,8 @@ async def _run_turn(ws: WebSocket, msg: dict, state: dict) -> None:
     prompt = prompt_builder.build(mode, verses, state["history"], query, state)
 
     # Spoken before the model starts, so it also lands as the first words.
-    spoken, cited = [], []
+    spoken, cited, withheld = [], [], []
+    log["spoken"], log["withheld"] = spoken, withheld
     framing = dialogue_manager.violence_context(query, mode)
     if framing:
         await _send_sentence(ws, framing, [])
@@ -262,14 +294,16 @@ async def _run_turn(ws: WebSocket, msg: dict, state: dict) -> None:
         buffer += token
         done, buffer = citation_verifier.split_stream(buffer)
         for sentence in done:
-            await _emit_sentence(ws, sentence, verses, spoken, cited)
+            await _emit_sentence(ws, sentence, verses, spoken, cited, withheld)
+            if spoken and "first" not in log["t"]:
+                mark("first")
 
     # Whatever is left is only a sentence if the model finished it. Hitting
     # MAX_TOKENS mid-clause used to speak the stump — "Arjuna's attachment was
     # rooted in his concern both for" — which the verifier happily passed,
     # because a truncated true statement is still true.
     if buffer.strip().endswith((".", "!", "?", '."', ".'", '!"', '?"')):
-        await _emit_sentence(ws, buffer, verses, spoken, cited)
+        await _emit_sentence(ws, buffer, verses, spoken, cited, withheld)
 
     if not spoken:
         await _send_sentence(ws, config.NO_BASIS_MESSAGE, [])
@@ -282,9 +316,12 @@ async def _run_turn(ws: WebSocket, msg: dict, state: dict) -> None:
 
 
 async def _emit_sentence(ws: WebSocket, sentence: str, verses: list[dict],
-                         spoken: list[str], cited: list[str]) -> None:
+                         spoken: list[str], cited: list[str],
+                         withheld: list | None = None) -> None:
     result = await asyncio.to_thread(citation_verifier.check, sentence, verses)
     if not result["ok"]:
+        if withheld is not None:
+            withheld.append(result["reason"])
         await ws.send_json({"type": "withheld", "text": sentence.strip(),
                             "reason": result["reason"]})
         return

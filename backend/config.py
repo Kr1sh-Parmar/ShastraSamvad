@@ -214,6 +214,9 @@ PIPER_VOICE = ROOT / "piper" / "en_US-lessac-medium.onnx"
 
 # --- server ---
 PORT = 8000
+# One JSON line per turn (query, mode, verses, withheld reasons, timings), so
+# real use can be turned into eval rows. None turns it off.
+TURN_LOG = DATA / "logs" / "turns.jsonl"
 # The UI is served from this same origin (GET /), so no CORS is needed.
 
 # --- embedded deployment ---
