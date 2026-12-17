@@ -31,8 +31,8 @@ seconds cold). Wait for "Application startup complete" before opening the
 page. `kiosk.html` reconnects with backoff if it opened too early.
 
 **Port already in use.** Run uvicorn on another port, for example
-`--port 8001`, and update the address the frontend uses. Next.js is on 3001;
-the backend only allows `localhost:3000` and `localhost:3001`.
+`--port 8001`, and open the UI at that port (`PORT` in `desktop/main.js` for
+the desktop app).
 
 ## Installing
 

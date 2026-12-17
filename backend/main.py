@@ -1,13 +1,13 @@
 """FastAPI orchestrator: the async loop tying the stages together (arch doc 4.10)."""
 import asyncio
 import json
+import traceback
 import uuid
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import Response
+from fastapi.responses import FileResponse, Response
 
 from . import (citation_verifier, config, crossref, dialogue_manager, embed, llm,
                nli, prompt_builder, retriever, stt, tts, vad)
@@ -40,12 +40,12 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Shastra Samvad", lifespan=lifespan)
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=config.CORS_ORIGINS,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+
+
+@app.get("/")
+async def ui():
+    """The kiosk UI. Served from here so the page and API share one origin."""
+    return FileResponse(config.ROOT / "frontend" / "kiosk.html")
 
 
 @app.get("/health")
@@ -226,8 +226,12 @@ async def _run_turn(ws: WebSocket, msg: dict, state: dict) -> None:
         return
 
     verses = await asyncio.to_thread(retriever.search, query, mode, state)
+    # An illustration must earn its place against the question, as the weakest
+    # retrieved verse did. A lesson's verses are not scored, so it is exempt.
+    lesson = mode == "TEACH" and verses and verses[0]["score"] == 1.0
     verses += await asyncio.to_thread(
-        crossref.expand, [v["verse_id"] for v in verses]
+        crossref.expand, [v["verse_id"] for v in verses], 2,
+        None if lesson else query, min((v["score"] for v in verses), default=0.0)
     )
     await ws.send_json({"type": "verses", "items": verses})
 
@@ -242,11 +246,18 @@ async def _run_turn(ws: WebSocket, msg: dict, state: dict) -> None:
 
     prompt = prompt_builder.build(mode, verses, state["history"], query, state)
 
+    # Spoken before the model starts, so it also lands as the first words.
+    spoken, cited = [], []
+    framing = dialogue_manager.violence_context(query, mode)
+    if framing:
+        await _send_sentence(ws, framing, [])
+        spoken.append(framing)
+
     # ponytail: sentences are emitted, not raw tokens. The verifier gates each
     # sentence, so streaming tokens would put unverified claims on screen — the
     # one thing "no verse, no answer" exists to prevent. First sentence lands at
     # ~2s either way (arch doc 6), so nothing is lost but the typewriter effect.
-    buffer, spoken, cited = "", [], []
+    buffer = ""
     async for token in llm.generate(prompt):
         buffer += token
         done, buffer = citation_verifier.split_stream(buffer)
@@ -294,6 +305,30 @@ async def _emit_sentence(ws: WebSocket, sentence: str, verses: list[dict],
     await _send_sentence(ws, clean, result["cited_ids"])
 
 
+TURN_FAILED_MESSAGE = "Forgive me, something went wrong on my side. Please ask again."
+
+
+async def _guarded_turn(ws: WebSocket, msg: dict, state: dict) -> None:
+    """A turn that raises must still end the turn for the client.
+
+    Unguarded, the exception sat unretrieved on the task and no "done" was
+    ever sent, so the kiosk waited forever (smoke_chat timed out at 300s when
+    llama.cpp overflowed its context). Cancellation (barge-in) passes through.
+    """
+    try:
+        await _run_turn(ws, msg, state)
+    except (asyncio.CancelledError, WebSocketDisconnect):
+        raise
+    except Exception:
+        traceback.print_exc()
+        try:
+            await _send_sentence(ws, TURN_FAILED_MESSAGE, [])
+            await ws.send_json({"type": "citations", "ids": []})
+            await ws.send_json({"type": "done"})
+        except Exception:
+            pass                      # socket already gone; nothing to tell
+
+
 @app.websocket("/chat")
 async def chat(ws: WebSocket):
     await ws.accept()
@@ -317,12 +352,15 @@ async def chat(ws: WebSocket):
             if msg.get("type") == "ask":
                 if turn and not turn.done():
                     turn.cancel()
-                turn = asyncio.create_task(_run_turn(ws, msg, state))
+                turn = asyncio.create_task(_guarded_turn(ws, msg, state))
     except WebSocketDisconnect:
         pass
     finally:
         if turn and not turn.done():
             turn.cancel()
+
+
+_VAD_FRAME_BYTES = 512 * 2       # PCM16: vad.py's 512-sample window
 
 
 @app.websocket("/mic")
@@ -349,11 +387,13 @@ async def mic(ws: WebSocket):
     chunks: list[bytes] = []
     consecutive_speech = 0
     audible = False
+    barged = False        # one barge_in per stretch of Guru speech, not one per 3 chunks
 
     def _reset_turn():
-        nonlocal chunks, consecutive_speech
+        nonlocal chunks, consecutive_speech, barged
         chunks = []
         consecutive_speech = 0
+        barged = False
         vad.reset()
 
     try:
@@ -364,23 +404,28 @@ async def mic(ws: WebSocket):
 
             raw = frame.get("bytes")
             if raw is not None:
-                chunks.append(raw)
-                if vad.is_speech(raw):
-                    consecutive_speech += 1
-                    # Sustained, not a single chunk, the same reasoning as
-                    # page.jsx's 12-consecutive-loud-frames RMS gate: one
-                    # speech-probable 32ms chunk is noise, not a barge-in.
-                    if consecutive_speech >= 3 and audible:
-                        await ws.send_json({"type": "barge_in"})
+                # vad.py scores exactly 512 samples and truncates anything
+                # longer, so a client sending bigger frames lost most of its
+                # audio to the VAD. Score every 512-sample slice instead.
+                for i in range(0, len(raw), _VAD_FRAME_BYTES):
+                    piece = raw[i:i + _VAD_FRAME_BYTES]
+                    chunks.append(piece)
+                    if vad.is_speech(piece):
+                        consecutive_speech += 1
+                        # Sustained, not a single chunk, the same reasoning as
+                        # page.jsx's 12-consecutive-loud-frames RMS gate: one
+                        # speech-probable 32ms chunk is noise, not a barge-in.
+                        if consecutive_speech >= 3 and audible and not barged:
+                            await ws.send_json({"type": "barge_in"})
+                            barged = True
+                    else:
                         consecutive_speech = 0
-                else:
-                    consecutive_speech = 0
 
-                if vad.detect_endpoint(raw):
-                    audio = b"".join(chunks)
-                    result = await asyncio.to_thread(stt.transcribe, audio)
-                    await ws.send_json({"type": "transcription", "text": result["text"]})
-                    _reset_turn()
+                    if vad.detect_endpoint(piece):
+                        audio = b"".join(chunks)
+                        result = await asyncio.to_thread(stt.transcribe, audio)
+                        await ws.send_json({"type": "transcription", "text": result["text"]})
+                        _reset_turn()
                 continue
 
             text = frame.get("text")
@@ -392,6 +437,7 @@ async def mic(ws: WebSocket):
                 continue
             if "audible" in signal:
                 audible = bool(signal["audible"])
+                barged = False            # a new stretch of speech may be barged once
             if signal.get("reset"):
                 _reset_turn()
     except WebSocketDisconnect:

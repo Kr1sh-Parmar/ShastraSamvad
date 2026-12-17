@@ -1,0 +1,49 @@
+# Jetson Orin Nano (JetPack 6, Ubuntu 22.04, aarch64, Python 3.10, CUDA 12).
+# Installed by deploy/install.sh. Do not `pip install -r` this on its own:
+# three packages below must already be in the venv, built or fetched the
+# Jetson way, or pip pulls the wrong (CPU-only / x86-CUDA) builds from PyPI.
+#
+#   torch, torchaudio  NVIDIA Jetson wheels, NOT PyPI. install.sh fetches them from
+#                      the jetson-ai-lab index for JetPack 6:
+#                        https://pypi.jetson-ai-lab.io/jp6/cu126
+#                      (formerly https://pypi.jetson-ai-lab.dev/jp6/cu126; the host
+#                      has moved before, so check https://pypi.jetson-ai-lab.io if
+#                      it 404s). cu126 matches JetPack 6.1/6.2. On JetPack 6.0
+#                      (CUDA 12.2) use NVIDIA's own wheel instead, listed at
+#                      https://docs.nvidia.com/deeplearning/frameworks/install-pytorch-jetson-platform/
+#                      torchaudio is only here because silero-vad depends on it;
+#                      a PyPI torchaudio would drag a mismatched torch in with it.
+#   llama-cpp-python   built from source with CMAKE_ARGS="-DGGML_CUDA=on".
+#   pywhispercpp       built from source with GGML_CUDA=1.
+#
+# Because pip leaves already-satisfied requirements alone, the lines below for
+# those packages are no-ops after install.sh's earlier steps: they are listed so
+# this file is the complete picture.
+
+# --- built / fetched by install.sh first ---
+torch
+torchaudio
+llama-cpp-python>=0.3
+pywhispercpp>=1.3
+
+# --- backend ---
+fastapi>=0.110
+uvicorn>=0.28
+python-multipart>=0.0.20     # UploadFile on POST /stt
+httpx>=0.27
+
+# --- retrieval ---
+faiss-cpu>=1.9               # PyPI ships manylinux aarch64 wheels
+sentence-transformers>=5.5   # bge-small + NLI cross-encoder, loaded from models/
+numpy>=1.26,<2               # faiss-cpu 1.9 is built against the 1.x ABI
+
+# --- speech in ---
+# faster-whisper is deliberately absent: the device uses whisper.cpp
+# (pywhispercpp above). av is what faster-whisper used to bring in implicitly;
+# backend/stt.py still needs it to decode the browser's webm to 16 kHz PCM.
+av>=12
+silero-vad>=5.1              # ships the VAD weights, so no torch.hub download
+
+# --- checks ---
+pytest>=7.4
+websockets>=12               # scripts/smoke_chat.py only

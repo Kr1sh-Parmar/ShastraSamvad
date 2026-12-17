@@ -1,0 +1,12 @@
+{
+  "name": "shastra-samvad",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "kiosk": "electron . --kiosk"
+  },
+  "devDependencies": {
+    "electron": "45.7.0"
+  }
+}

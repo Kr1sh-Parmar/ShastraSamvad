@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Shastra Samvad
+Comment=Offline voice Q&A kiosk
+# @APP_DIR@ is replaced with the repo's absolute path by deploy/install.sh.
+# Electron supervises the Python backend, so this is the only thing to start.
+# Output goes to shastra.log in the repo root.
+Exec=bash -c 'cd "@APP_DIR@/desktop" && exec npm run kiosk >> "@APP_DIR@/shastra.log" 2>&1'
+Terminal=false
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=5

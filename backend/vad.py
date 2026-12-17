@@ -32,14 +32,17 @@ _MS_PER_CHUNK = _CHUNK_SAMPLES / _SAMPLE_RATE * 1000  # 32ms
 _speech_run_ms = 0.0
 _silence_run_ms = 0.0
 _seen_enough_speech = False
+_last_chunk = None              # see _speech_prob: one model call per chunk
+_last_prob = 0.0
 
 
 def _load_model():
     global _model
     if _model is None:
-        import torch
-        _model, _ = torch.hub.load(
-            repo_or_dir="snakers4/silero-vad", model="silero_vad")
+        # The pip package ships the weights; torch.hub.load would download
+        # them on first run, which the offline device cannot do.
+        from silero_vad import load_silero_vad
+        _model = load_silero_vad()
     return _model
 
 
@@ -50,6 +53,14 @@ def _speech_prob(audio_chunk: bytes) -> float:
     rather than dropped, so the last sliver of speech before a hang-up still
     counts.
     """
+    global _last_chunk, _last_prob
+    # Silero is stateful (RNN state + audio context carried chunk to chunk),
+    # so running it twice on one chunk corrupts what it hears next. main.py's
+    # /mic asks is_speech() and detect_endpoint() about the same frame, so the
+    # second ask reuses the first answer. Identity, not equality: two equal
+    # chunks in a row (digital silence) are still two chunks of audio.
+    if audio_chunk is _last_chunk:
+        return _last_prob
     import torch
 
     pcm = np.frombuffer(audio_chunk, dtype=np.int16).astype(np.float32) / 32768.0
@@ -59,7 +70,9 @@ def _speech_prob(audio_chunk: bytes) -> float:
         pcm = pcm[:_CHUNK_SAMPLES]
     tensor = torch.from_numpy(pcm)
     with torch.no_grad():
-        return float(_load_model()(tensor, _SAMPLE_RATE).item())
+        _last_prob = float(_load_model()(tensor, _SAMPLE_RATE).item())
+    _last_chunk = audio_chunk
+    return _last_prob
 
 
 def is_speech(audio_chunk: bytes) -> bool:
@@ -98,7 +111,12 @@ def reset() -> None:
     """Clear endpointing state between turns — a fresh turn starts having
     heard neither speech nor silence yet.
     """
-    global _speech_run_ms, _silence_run_ms, _seen_enough_speech
+    global _speech_run_ms, _silence_run_ms, _seen_enough_speech, _last_chunk
     _speech_run_ms = 0.0
     _silence_run_ms = 0.0
     _seen_enough_speech = False
+    _last_chunk = None
+    # The model's own recurrent state too, or the new turn starts mid-way
+    # through whatever the last one ended on (e.g. a barge-in cut mid-word).
+    if _model is not None:
+        _model.reset_states()

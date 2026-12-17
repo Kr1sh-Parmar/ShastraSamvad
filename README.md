@@ -191,12 +191,13 @@ backend/
                          prompt formatting, corpus chunking, harm guardrail
 
 frontend/
-  app/page.jsx            Next.js/React dev & demo frontend
-  app/layout.jsx           root layout, page metadata
-  app/globals.css          the Guru's dark/warm visual theme
-  kiosk.html               standalone, dependency-free HTML build for an
-                         embedded touchscreen kiosk (no Node, no build step)
-  package.json, next.config.mjs
+  kiosk.html               the app UI: dependency-free HTML/JS, served by the
+                         backend at GET / (no build step)
+
+desktop/
+  main.js                  Electron shell: starts the backend, shows a splash
+                         until /health answers, then the UI; kiosk mode with --kiosk
+  splash.html              loading screen shown while models warm up
 
 scripts/
   00_fetch_mahabharata.py  download the Ganguli Mahabharata (Project Gutenberg)
@@ -215,8 +216,8 @@ requirements.txt          Python dependencies (backend + data pipeline)
 
 ## Setup and running
 
-**Prerequisites**: Python 3.10+, Node.js (for the Next.js frontend only —
-`kiosk.html` needs nothing), and [Ollama](https://ollama.com/download) for
+**Prerequisites**: Python 3.10+, Node.js (for the Electron shell in
+`desktop/`), and [Ollama](https://ollama.com/download) for
 the laptop/dev LLM path.
 
 ```bash
@@ -238,15 +239,11 @@ python scripts/04_build_crossref.py
 # 4. the voice (optional — skip it and the browser speaks instead)
 python scripts/05_fetch_piper.py
 
-# 5. run the backend
-python -m uvicorn backend.main:app --port 8000
+# 5. run the desktop app (Electron starts the backend itself)
+cd desktop && npm install && npm start         # `npm run kiosk` for fullscreen
 
-# 6a. frontend option A: Next.js dev server
-cd frontend && npm install && npm run dev      # UI on :3001
-
-# 6b. frontend option B: kiosk build, no server needed
-# open frontend/kiosk.html directly in a browser, or launch Chromium with
-# --kiosk pointed at it (see the comment header in kiosk.html)
+# or backend only, UI in any browser at http://127.0.0.1:8000/
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
 The embedder and the NLI cross-encoder download themselves from Hugging Face
@@ -276,17 +273,22 @@ nowhere else." Highlights:
 overrides `LLM_USE_OLLAMA`, `STT_USE_WHISPER_CPP`, and `VAD_USE_SILERO` to
 their embedded-appropriate values in one place, at the bottom of the file.
 
-## Frontends
+## Desktop app
 
-- **`frontend/app/page.jsx`** — the Next.js/React frontend used for laptop
-  development and demos. WebSocket chat, source/chapter pickers, streaming
-  sentence display, a citation panel, push-to-talk mic input, and
-  RMS-loudness barge-in.
-- **`frontend/kiosk.html`** — a standalone, zero-dependency replica of the
-  same core loop (same WebSocket protocol, same audio-queue and barge-in
-  logic) as a single self-contained HTML file: no React, no build step, no
-  CDN. Meant for a Chromium instance launched with `--kiosk` on an embedded
-  touchscreen, or opened directly as a `file://` URL.
+Shastra Samvad is a fully local desktop app built on Electron.
+
+- **`desktop/main.js`** starts the Python backend from `venv/` on
+  127.0.0.1:8000. It shows `splash.html` until `/health` answers, which happens
+  only once every model has warmed up, then loads the UI. It restarts the
+  backend if it crashes and stops it on quit. With `--kiosk` (`npm run kiosk`)
+  it runs fullscreen for the Jetson touchscreen.
+- **`frontend/kiosk.html`** is the UI, served by the backend at `GET /`, so the
+  page and the API share one origin and no CORS is needed. It provides
+  WebSocket chat, source/chapter pickers, streaming sentences, a citation
+  panel, push-to-talk and RMS-loudness barge-in.
+- `SHASTRA_EMBEDDED=1` switches the backend to the embedded backends
+  (`EMBEDDED_MODE` in `backend/config.py`). Electron sets it by default on
+  Linux; on Windows set it yourself to test the Jetson path.
 
 ## Ethical guardrails
 
