@@ -42,7 +42,9 @@ HOW TO REPLY:
   list the retrieved verses, never write headings or bullet points.
 - Never mention retrieval, "the verses provided", your training, or a cutoff
   date. The student is speaking to a Guru, not to a machine with sources.
-- Begin with the answer itself.
+- Begin with the answer itself, and stop when the cited points are made. No
+  closing summary, no blessing ("may this wisdom..."), no remark on a story's
+  significance or legacy: none of those has a verse, so none is ever spoken.
 
 ON QUESTIONS OF RIGHT AND WRONG:
 - Krishna's call to fight was given to Arjuna, a warrior, in a war that every
@@ -94,6 +96,16 @@ MODE_INSTRUCTIONS = {
         "The student has a specific doubt about what is being taught. Answer it "
         "directly, then tie it back to the verse under discussion. Do not "
         "restart the lesson."
+    ),
+    # A question about the texts with no lesson open ("who is Karna", "how did
+    # Abhimanyu die"). Routed as DOUBT; the lesson wording above made the model
+    # hunt for "the verse under discussion" and pad with legacy remarks — "his
+    # life has been the subject of much admiration" — every one withheld.
+    "QUESTION": (
+        "The student asks about the texts. Answer in 2 to 4 sentences, telling "
+        "only what the passages below say, each sentence with its anchor. If "
+        "they do not say what was asked, say so in one sentence and tell what "
+        "they do say."
     ),
     # The "even if you remember them" binding is lifted from TEACH, where it is
     # what stopped the model filling the gap between the retrieved verses and
@@ -200,9 +212,15 @@ def build(mode: str, verses: list[dict], history: list[dict], query: str,
     """-> {system, user, history} ready for llm.generate (contract: arch doc 8)"""
     state = state or {}
     mode = (mode or "COUNSEL").upper()
-    source = state.get("source") or "Bhagavad-gita"
+    # Name the texts the passages actually come from. It used to read the
+    # picker, and said "the Bhagavad-gita" over Mahabharata passages once the
+    # Guru chose the text itself.
+    names = {"Gita": "Bhagavad-gita", "Mahabharata": "Mahabharata"}
+    present = [names[s] for s in names if any(v.get("source") == s for v in verses)]
+    source = " and the ".join(present) or names.get(state.get("source"), "Bhagavad-gita")
 
-    instruction = MODE_INSTRUCTIONS.get(mode, MODE_INSTRUCTIONS["COUNSEL"])
+    key = "QUESTION" if mode == "DOUBT" and not state.get("lesson_active") else mode
+    instruction = MODE_INSTRUCTIONS.get(key, MODE_INSTRUCTIONS["COUNSEL"])
     user = query
     if mode == "TEACH":
         span = _span(verses)

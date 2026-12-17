@@ -153,8 +153,13 @@ REFUSAL = (
 # "permissible… in a righteous war" and its caveats were withheld — no retrieved
 # verse states them, so the verifier cannot let the model say them. Like
 # CRISIS_REPLY, this line is ours, not the model's, and is fixed on purpose.
+# "fight" alone is also a quarrel: "my parents don't understand me and we
+# fight every day" got Arjuna's war as its opening line. A fight WITH someone,
+# or one "we" or "they" have every day, is an argument, not a battle.
 VIOLENCE = re.compile(
-    r"\b(kill\w*|violen\w*|wars?|warfare|fight\w*|battles?|weapons?|murder\w*|"
+    r"\b(kill\w*|violen\w*|wars?|warfare|"
+    r"(?<!we )(?<!they )fight\w*(?!\s+(?:with|every|all|over|about|a lot))|"
+    r"battles?|weapons?|murder\w*|"
     r"revenge|slay\w*|attack\w*|harm (?:others|someone|people))\b")
 VIOLENCE_CONTEXT = (
     "Know this first: Arjuna fought only after every path to peace, even "

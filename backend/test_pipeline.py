@@ -942,3 +942,11 @@ def test_every_hit_carries_a_readable_reference():
     from . import retriever
     hit = retriever.search("what is karma yoga", "DOUBT", {"scope": "Gita"})[0]
     assert "Bhagavad-gita" in hit["ref"]
+
+
+def test_a_family_quarrel_is_not_framed_as_war():
+    for q in ("my parents don't understand me and we fight every day",
+              "i keep fighting with my brother"):
+        assert dm.violence_context(q, "COUNSEL") is None, q
+    assert dm.violence_context("why did Arjuna refuse to fight", "DOUBT")
+    assert dm.violence_context("is it ok to kill for dharma", "COUNSEL")
