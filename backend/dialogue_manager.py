@@ -1,9 +1,23 @@
-"""Which kind of turn is this? (arch doc 4.2)
+"""Which kind of turn is this, about what, and in which text? (arch doc 4.2)
 
-Rules first, embedding similarity as the tiebreak. Simple on purpose — spec 6
-says start here and upgrade to a real classifier only if this proves too blunt.
+The student never picks a book, a chapter or a mode: route() decides all three
+from the words and the conversation so far.
+
+  mode     rules first, then the nearest labelled examples (modes.json), and a
+           follow-up keeps the mode of the turn it follows.
+  lesson   "teach me chapter 2", "teach me the Udyoga Parva", "teach me about
+           Karna" open a lesson at the right place; "go on" walks it.
+  search   a follow-up ("who was his mother") is searched with the topic it
+           follows and the names the Guru just used.
+  scope    which text to search: the lesson's, one the student named, or
+           none (the retriever decides).
+
+All of it is string work and one embedding: nothing here calls the LLM, so the
+first words are as fast on the Jetson as before.
 """
+import json
 import re
+from pathlib import Path
 
 import numpy as np
 
@@ -25,42 +39,44 @@ RULES = {
                 "what should i do"),
 }
 
-EXAMPLES = {
-    "TEACH": ["teach me the second chapter", "explain this chapter from the start",
-              "what does the Gita say in chapter two", "continue the lesson",
-              "walk me through these verses"],
-    "DOUBT": ["what does detachment mean here", "I don't follow that last part",
-              "why does he say that in this verse", "can you explain that word",
-              "how does that fit with what you just said"],
-    "DEBATE": ["I think that reasoning is flawed", "surely violence is never justified",
-               "that contradicts what you said earlier", "prove that from the text",
-               "I disagree with the idea of duty above all"],
-    "COUNSEL": ["I am anxious about my future", "my family wants me to take a job I hate",
-                "I cannot forgive someone", "I feel lost and without purpose",
-                "how should I deal with anger at work"],
-}
+# Labelled examples, nearest-neighbour voted. Five per mode averaged into one
+# centroid could not tell "who is Karna" (a question about the text) from a
+# lesson request; ~25 real phrasings per mode can. Kept in JSON so a misrouted
+# turn from the log becomes a new line there, not a code change.
+EXAMPLES = {k: v for k, v in json.loads(
+    (Path(__file__).with_name("modes.json")).read_text(encoding="utf-8")).items()
+    if not k.startswith("_")}
+KNN = 3                 # a mode scores the mean of its 3 nearest examples
+FOLLOWUP_LEAN = 0.05    # a follow-up's bonus toward the mode it follows
 
 QUESTION_WORDS = ("is", "are", "can", "could", "should", "would", "does", "do",
                   "did", "may", "what", "why", "how", "who", "when", "where")
 
-_centroids: dict[str, np.ndarray] = {}
+_examples: dict[str, np.ndarray] = {}
 
 
-def _centroid(mode: str) -> np.ndarray:
-    if mode not in _centroids:
-        v = embed.encode(EXAMPLES[mode]).mean(axis=0)
-        _centroids[mode] = v / np.linalg.norm(v)
-    return _centroids[mode]
+def _example_vectors(mode: str) -> np.ndarray:
+    if mode not in _examples:
+        _examples[mode] = embed.encode(EXAMPLES[mode])
+    return _examples[mode]
+
+
+def _rule(low: str) -> str | None:
+    for mode, phrases in RULES.items():
+        if any(p in low for p in phrases):
+            return mode
+    return None
 
 
 def classify(text: str, state: dict) -> str:
     low = text.lower()
-    for mode, phrases in RULES.items():
-        if any(p in low for p in phrases):
-            return mode
+    ruled = _rule(low)
+    if ruled:
+        return ruled
 
     vec = embed.encode(text)[0]
-    scores = {m: float(vec @ _centroid(m)) for m in MODES}
+    scores = {m: float(np.sort(_example_vectors(m) @ vec)[-KNN:].mean())
+              for m in MODES}
     # A lesson walks a chapter, and with none picked there is nothing to walk.
     # By similarity alone "who is Karna", "what is karma yoga" and "what is the
     # capital of France" all scored TEACH highest (any "what is X" question
@@ -83,6 +99,15 @@ def classify(text: str, state: dict) -> str:
     # An active lesson biases a question toward DOUBT rather than a fresh COUNSEL turn.
     if state.get("lesson_active"):
         scores["DOUBT"] += 0.08
+    # A follow-up leans toward the mode of the turn it follows: "that doesn't
+    # convince me" after a debate is still the debate. A lean, not a rule — "but
+    # how do I actually control it" after a question about anger is counsel,
+    # and its own words say so. A lesson's follow-up is a doubt about it.
+    last = state.get("last_mode")
+    if last and is_followup(text, state):
+        lean = "DOUBT" if last == "TEACH" else last
+        if lean in scores:
+            scores[lean] += FOLLOWUP_LEAN
     return max(scores, key=scores.get)
 
 
@@ -158,20 +183,154 @@ def screen(text: str, mode: str) -> str | None:
     return REFUSAL if any(p in low for p in HARMFUL) else None
 
 
+# --- follow-ups ---------------------------------------------------------------
+
+# A person pronoun, a "tell me more", or a reply opening with but/and/so. "it",
+# "that" and "why" alone are not enough: "is it wrong to lie to my parents" and
+# "why did Arjuna refuse to fight" are new questions, and only a very short
+# reply ("that doesn't convince me") leans on "that".
+FOLLOWUP = re.compile(
+    r"\b(he|him|his|she|her|hers|they|them|their|tell me more|more about"
+    r"|go deeper|elaborate|what about|and then|what happened next|why is that"
+    r"|why so)\b|^(but|and|so)\b")
+SHORT_FOLLOWUP = re.compile(r"\b(it|that|this|those|these)\b")
+# Capitalised mid-sentence words in the Guru's answer are names (Kunti,
+# Duryodhana, Kurukshetra); these few are capitalised and name nothing useful.
+NOT_NAMES = {"I", "Gita", "Bhagavad", "Bhagavad-gita", "Mahabharata", "Lord",
+             "Parva", "Chapter", "Section", "The", "He", "She", "It", "This",
+             "Supreme", "Personality", "Godhead", "Self"}
+
+
+def is_followup(text: str, state: dict) -> bool:
+    """Short and leaning on what came before: a pronoun, "why", "tell me more"."""
+    low, n = text.lower(), len(text.split())
+    return bool(state.get("topic")) and (
+        (n <= 10 and bool(FOLLOWUP.search(low)))
+        or (n <= 5 and bool(SHORT_FOLLOWUP.search(low))))
+
+
+def _names(answer: str, limit: int = 3) -> list[str]:
+    counts: dict[str, int] = {}
+    for sentence in re.split(r"(?<=[.!?])\s+", answer):
+        for w in re.findall(r"(?<=\s)[A-Z][a-z]{2,}", sentence):
+            if w not in NOT_NAMES:
+                counts[w] = counts.get(w, 0) + 1
+    return sorted(counts, key=lambda w: -counts[w])[:limit]
+
+
+def contextualize(text: str, state: dict) -> str:
+    """The query to search with. Only retrieval sees it; the prompt keeps the
+    student's own words. "who was his mother" searched alone matched every
+    mother in the corpus; with the topic it follows ("who is Karna") and the
+    names the Guru just used, it finds Kunti."""
+    if not is_followup(text, state):
+        return text
+    guru = next((t["text"] for t in reversed(state.get("history", []))
+                 if t["role"] == "guru"), "")
+    return " ".join([text, state["topic"], *_names(guru)])
+
+
+# --- lessons from words -------------------------------------------------------
+
+NUMBER_WORDS = ("one two three four five six seven eight nine ten eleven twelve "
+                "thirteen fourteen fifteen sixteen seventeen eighteen").split()
+ORDINALS = ("first second third fourth fifth sixth seventh eighth ninth tenth "
+            "eleventh twelfth thirteenth fourteenth fifteenth sixteenth "
+            "seventeenth eighteenth").split()
+PARVAS = ("Adi Sabha Vana Virata Udyoga Bhishma Drona Karna Shalya Sauptika Stri "
+          "Santi Anusasana Aswamedha Asramavasika Mausala Mahaprasthanika "
+          "Svargarohanika").split()
+_PARVA_ALIASES = {"shanti": "Santi", "salya": "Shalya", "ashvamedha": "Aswamedha",
+                  "anushasana": "Anusasana"}
+
+
+def _chapter_number(low: str) -> int | None:
+    words = "|".join(NUMBER_WORDS)
+    m = (re.search(r"\bchapter\s+(\d{1,2})\b", low)
+         or re.search(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+chapter\b", low)
+         or re.search(r"\bgita\s+(\d{1,2})\b", low))
+    if m:
+        n = int(m.group(1))
+    elif m := re.search(rf"\bchapter\s+({words})\b", low):
+        n = NUMBER_WORDS.index(m.group(1)) + 1
+    elif m := re.search(rf"\b({'|'.join(ORDINALS)})\s+chapter\b", low):
+        n = ORDINALS.index(m.group(1)) + 1
+    else:
+        return None
+    return n if 1 <= n <= 18 else None
+
+
+def parse_lesson(text: str) -> tuple[str, int | str] | None:
+    """The unit a lesson request names: ("Gita", 2), ("Mahabharata", "Udyoga").
+
+    A parva needs the word "parva": Bhishma and Karna are people first.
+    """
+    low = text.lower()
+    n = _chapter_number(low)
+    if n:
+        return "Gita", n
+    m = re.search(r"\b([a-z]+)\s+parva\b", low)
+    if m:
+        name = _PARVA_ALIASES.get(m.group(1), m.group(1).title())
+        if name in PARVAS:
+            return "Mahabharata", name
+    if re.search(r"\b(teach|read|start|begin)\b.*\b(the )?(bhagavad )?gita\b$", low):
+        return "Gita", 1
+    if re.search(r"\b(teach|read|start|begin)\b.*\b(the )?mahabharata\b$", low):
+        return "Mahabharata", "Adi"
+    return None
+
+
+TOPIC_LESSON = re.compile(r"\bteach me (?:about|the story of|of)\s+(.+)", re.I)
+
+
+def named_source(text: str) -> str | None:
+    """A text the student named ("in the Gita", "the Mahabharata says")."""
+    low = text.lower()
+    if re.search(r"\bgita\b|\bbhagavad", low):
+        return "Gita"
+    if re.search(r"mahabharata|\bparva\b", low):
+        return "Mahabharata"
+    return None
+
+
 def new_state() -> dict:
     # `teaching` is the (source, chapter) the lesson position belongs to; it
     # starts as the null pair so a fresh state is already "on" that lesson.
     return {"source": None, "chapter": None, "position": 0, "lesson_active": False,
             "teaching": (None, None), "current_verse_text": "", "stance": None,
-            "history": []}
+            "history": [], "topic": "", "last_mode": None, "scope": None,
+            "search": ""}
 
 
 def route(text: str, state: dict | None = None) -> dict:
-    """-> {mode, query, state}  (contract: arch doc 8)"""
+    """-> {mode, query, search, state}  (contract: arch doc 8)
+
+    `search` is what retrieval should look for; state["scope"] the text to
+    search in (None: both).
+    """
     state = state or new_state()
     mode = (state.get("forced_mode") or classify(text, state)).upper()
+    search = contextualize(text, state)
+    # A new topic, not a follow-up, and not "go on" / "what does that mean",
+    # which name no topic of their own.
+    if search == text and not _rule(text.lower()):
+        state["topic"] = text
 
     if mode == "TEACH":
+        named = parse_lesson(text)
+        topic = TOPIC_LESSON.search(text)
+        if named:
+            state["source"], state["chapter"] = named
+            state["topic"] = text
+        elif topic and not any(w in text.lower() for w in ("continue", "go on", "next")):
+            from . import retriever     # lazy: retriever imports nothing of ours
+            found = retriever.locate(topic.group(1))
+            if found:
+                state["source"], state["chapter"], start = found
+                state["teaching"] = (state["source"], state["chapter"])
+                state["position"] = start
+                state["topic"] = topic.group(1)
         state["lesson_active"] = True
         # A different text or chapter is a different lesson, so the position
         # cannot carry over. It did: three "continue"s in chapter 2 then a
@@ -190,5 +349,14 @@ def route(text: str, state: dict | None = None) -> dict:
             state["position"] = int(state.get("position", 0)) + config.TEACH_WINDOW
     elif mode == "DEBATE":
         state["stance"] = text
+    if mode not in ("TEACH", "DOUBT"):
+        state["lesson_active"] = False  # the lesson is over; search both texts again
 
-    return {"mode": mode, "query": text, "state": state}
+    # Where to search. A lesson and its doubts stay in the lesson's text;
+    # otherwise only a text the student named narrows the search.
+    if mode == "TEACH" or (mode == "DOUBT" and state.get("lesson_active")):
+        state["scope"] = state.get("source")
+    else:
+        state["scope"] = named_source(text)
+    state["last_mode"], state["search"] = mode, search
+    return {"mode": mode, "query": text, "search": search, "state": state}

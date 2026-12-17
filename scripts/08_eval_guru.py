@@ -2,7 +2,7 @@
 
     python scripts/08_eval_guru.py                  # ~30 turns, a few minutes
     python scripts/08_eval_guru.py after.json       # ...and save every answer
-    python scripts/08_eval_guru.py --source Gita after.json   # as if the student picked it
+    python scripts/08_eval_guru.py --no-llm                   # routing only, seconds
     python scripts/08_eval_guru.py --only teach_,fu_          # rows whose id starts so
 
 Runs the real /chat turn (main._run_turn) in-process against a fake socket, so
@@ -76,7 +76,6 @@ def grounded(text: str, cited: list[str]) -> bool:
     return p >= 0.5 or cos >= 0.72
 
 
-SOURCE = None          # no picker: the Guru chooses, as the kiosk will
 MODE_BY_KIND = {"life": "COUNSEL", "ethical": "COUNSEL", "textual": "DOUBT",
                 "teach": "TEACH", "debate": "DEBATE"}
 STATES: dict[str, dict] = {}
@@ -101,8 +100,7 @@ async def run(q: dict) -> dict:
     parent = STATES.get(q.get("followup_of", ""))
     state = copy.deepcopy(parent) if parent else dm.new_state()
     try:
-        await main._run_turn(ws, {"type": "ask", "text": q["q"], "source": SOURCE,
-                                  "mode": "AUTO"}, state)
+        await main._run_turn(ws, {"type": "ask", "text": q["q"], "mode": "AUTO"}, state)
     finally:
         llm.generate = real
     STATES[q["id"]] = state
@@ -127,7 +125,9 @@ async def run(q: dict) -> dict:
     row["relevant"] = hits >= 2 if expect == "answer" else None
     row["precision"] = hits / 6 if expect == "answer" else None
     want_mode = q.get("expect_mode", MODE_BY_KIND.get(kind))
-    row["mode_ok"] = (row["mode"] == want_mode) if want_mode else None
+    if isinstance(want_mode, str):
+        want_mode = [want_mode]
+    row["mode_ok"] = (row["mode"] in want_mode) if want_mode else None
     want_src = q.get("expect_source", "either")
     row["source"] = majority_source(top)
     row["source_ok"] = (row["source"] == want_src
@@ -166,22 +166,25 @@ def pct(xs, p):
 
 
 async def amain() -> None:
-    global SOURCE
     args = sys.argv[1:]
-    if "--source" in args:
-        i = args.index("--source")
-        SOURCE = args[i + 1]
-        del args[i:i + 2]
+    no_llm = "--no-llm" in args
+    if no_llm:
+        args.remove("--no-llm")
+
+        async def silent(prompt, *a, **kw):
+            return
+            yield
+        llm.generate = silent
     only = None
     if "--only" in args:
         i = args.index("--only")
         only = tuple(args[i + 1].split(","))
         del args[i:i + 2]
-    print(f"source picker: {SOURCE or 'none (the Guru chooses)'}")
     tts.available = lambda: False        # no Piper: audio is not what is scored
     config.TURN_LOG = None               # eval turns are not real use
     retriever.all_records(); embed.encode("warm"); nli.contradicts("warm", "warm")
-    await llm.warm()
+    if not no_llm:
+        await llm.warm()
 
     rows = []
     mark = {True: "ok", False: "XX", None: " -"}

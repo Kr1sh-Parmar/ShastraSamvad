@@ -823,3 +823,66 @@ def test_the_query_prefix_is_for_retrieval_only():
         assert not any(str(t).startswith(retriever.QUERY_PREFIX) for t in seen)
         retriever._search("how do I deal with fear of failure", 6)
         assert str(seen[-1]).startswith(retriever.QUERY_PREFIX)
+
+
+# --- the Guru decides: lessons, follow-ups, scope ------------------------------
+
+def test_a_lesson_request_names_its_unit_in_plain_words():
+    assert dm.parse_lesson("teach me chapter 2 of the Gita") == ("Gita", 2)
+    assert dm.parse_lesson("teach me the second chapter") == ("Gita", 2)
+    assert dm.parse_lesson("teach me chapter twelve") == ("Gita", 12)
+    assert dm.parse_lesson("teach me the Udyoga Parva") == ("Mahabharata", "Udyoga")
+    assert dm.parse_lesson("teach me the shanti parva") == ("Mahabharata", "Santi")
+    assert dm.parse_lesson("teach me the gita") == ("Gita", 1)
+    # People, not parvas, and no chapter 40.
+    assert dm.parse_lesson("teach me about Karna") is None
+    assert dm.parse_lesson("chapter 40") is None
+
+
+def test_a_follow_up_is_searched_with_the_topic_it_follows():
+    s = dm.new_state()
+    dm.route("who is Karna", s)
+    s["history"] += [{"role": "student", "text": "who is Karna"},
+                     {"role": "guru", "text": "Karna was the son of Kunti, raised "
+                                              "by Adhiratha."}]
+    r = dm.route("who was his mother", s)
+    assert "Karna" in r["search"] and "Kunti" in r["search"]
+    assert r["query"] == "who was his mother"       # the prompt keeps their words
+    # A new question with "it" or "why" in it is not a follow-up.
+    for q in ("is it wrong to lie to my parents", "why did Arjuna refuse to fight"):
+        assert not dm.is_followup(q, s), q
+
+
+def test_no_text_is_picked_unless_the_student_names_one():
+    s = dm.new_state()
+    assert dm.route("how do I deal with anger", s)["state"]["scope"] is None
+    assert dm.route("what does the Gita say about anger", s)["state"]["scope"] == "Gita"
+    dm.route("teach me the Udyoga Parva", s)
+    assert s["scope"] == "Mahabharata" and s["chapter"] == "Udyoga"
+    # Leaving the lesson for a life question searches both texts again.
+    dm.route("i feel very lonely", s)
+    assert s["scope"] is None and not s["lesson_active"]
+
+
+def test_teach_me_about_a_person_opens_a_lesson_where_they_appear():
+    s = dm.new_state()
+    r = dm.route("teach me about Karna", s)
+    assert r["mode"] == "TEACH" and s["source"] == "Mahabharata" and s["chapter"]
+    start = s["position"]
+    dm.route("go on", s)
+    assert s["position"] == start + config.TEACH_WINDOW
+
+
+def test_modes_come_from_the_nearest_examples():
+    s = dm.new_state()
+    for q, want in [("who was Draupadi's father", "DOUBT"),
+                    ("i lost my best friend and cannot stop crying", "COUNSEL"),
+                    ("detachment is just an excuse for laziness", "DEBATE")]:
+        assert dm.classify(q, s) == want, q
+
+
+def test_with_no_text_named_a_life_question_is_answered_from_the_gita_first():
+    from . import retriever
+    hits = retriever.search("should i cheat in my exam", "COUNSEL", {"scope": None})
+    assert hits[0]["source"] == "Gita"
+    assert sum(h["source"] == "Gita" for h in hits) >= len(hits) // 2

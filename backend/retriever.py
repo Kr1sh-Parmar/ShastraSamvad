@@ -98,6 +98,11 @@ CONCEPTS = [
      "anger and wrath; lust, anger and greed are the gates of hell"),
     (r"revenge|hurt me|wronged",
      "forgiveness; one should not return injury for injury"),
+    # "i always want more money" was refused as off-topic: the scope gate
+    # heard finance. Greed is one of the texts' oldest subjects.
+    (r"\bgreed|more money|\bwealth|\brich(es)?\b|never (satisfied|enough)",
+     "greed and covetousness; contentment; desire is never satisfied by "
+     "enjoyment"),
     (r"\blazy|laziness|procrastinat",
      "sloth, sleep and indolence of the mode of ignorance; diligent work"),
 ]
@@ -260,16 +265,51 @@ def _lesson_chunks(source: str, unit: int | str) -> list[dict]:
     return sorted(units, key=_lesson_order)
 
 
+def locate(topic: str) -> tuple[str, int | str, int] | None:
+    """Where a lesson on a topic should start: (source, chapter or parva, position).
+
+    "teach me about Karna" names no chapter; the lesson opens at the passage
+    that best matches the topic and walks on from there in the text's own order.
+    A purport stands for its verse, and a later chunk of a long section for the
+    section's first, so the lesson never starts mid-commentary or mid-section.
+    """
+    _load()
+    hits = _semantic(topic, 3, None, concepts(topic))
+    if not hits:
+        return None
+    rec = _by_id[re.sub(r"_p\d+$", "", hits[0]["verse_id"])]
+    unit = rec.get("chapter") if rec["source"] == "Gita" else rec.get("parva")
+    units = _lesson_chunks(rec["source"], unit)
+    key = _lesson_order(rec)[0]
+    start = next((i for i, u in enumerate(units) if _lesson_order(u)[0] == key), 0)
+    return rec["source"], unit, start
+
+
+def _balanced(query: str, k: int, concept: str) -> list[dict]:
+    """Both texts, the Gita first. With no text named, a life question searched
+    across the whole corpus is mostly answered by the Mahabharata, which is 88%
+    of it: "should i cheat in my exam" got five Anusasana duty lists and one
+    Gita verse, and the model recited the lists. The Gita is the teaching; the
+    Mahabharata passages that rank on their own merit, and crossref's
+    illustrations, still come in alongside it."""
+    return _interleave([_semantic(query, k, "Gita", concept),
+                        _semantic(query, k, None, concept)], k)
+
+
 def search(query: str, mode: str = "COUNSEL", state: dict | None = None) -> list[dict]:
-    """-> [{verse_id, text, score, source}]  (contract: arch doc 8)"""
+    """-> [{verse_id, text, score, source}]  (contract: arch doc 8)
+
+    state["scope"] is the text to search (route() sets it, None for both); a
+    caller without it may pass state["source"] as the picked text.
+    """
     state = state or {}
-    source = state.get("source")
+    source = state.get("scope", state.get("source"))
     mode = (mode or "COUNSEL").upper()
 
     if mode == "TEACH":
         # Sequential walk through the chapter or parva — no embedding search.
         unit = state.get("chapter")
-        units = _lesson_chunks(source or "Gita", unit) if unit else []
+        units = _lesson_chunks(state.get("source") or "Gita", unit) if unit else []
         if units:
             pos = int(state.get("position", 0))
             window = units[pos:pos + config.TEACH_WINDOW]
@@ -314,7 +354,9 @@ def search(query: str, mode: str = "COUNSEL", state: dict | None = None) -> list
         # X" proved to be a reordering of X (1-2 of 6 verses were new), because
         # the embedder scores the topic and ignores the prefix. Asking for the
         # refutation turns up 2-5 verses the plain query never sees.
-        sides = [_semantic(q, config.DEBATE_TOP_K, source, concept) for q in
+        side = ((lambda q: _semantic(q, config.DEBATE_TOP_K, source, concept)) if source
+                else (lambda q: _balanced(q, config.DEBATE_TOP_K, concept)))
+        sides = [side(q) for q in
                  (query, f"the scriptural answer refuting the claim that {query}")]
         # Round-robin, so the cap cannot leave one side unrepresented.
         return _interleave(sides, config.DEBATE_TOP_K)
@@ -323,7 +365,9 @@ def search(query: str, mode: str = "COUNSEL", state: dict | None = None) -> list
     # picked. It used to ignore the picker and search both: with the Gita
     # picked, "should i cheat in my exam" got five Mahabharata duty lists and
     # one Gita verse, and the model recited the lists.
-    return _semantic(query, config.TOP_K, source, concept)
+    if source:
+        return _semantic(query, config.TOP_K, source, concept)
+    return _balanced(query, config.TOP_K, concept)
 
 
 if __name__ == "__main__":

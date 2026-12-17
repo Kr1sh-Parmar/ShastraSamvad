@@ -235,13 +235,17 @@ async def _turn(ws: WebSocket, msg: dict, state: dict, query: str, log: dict,
     def mark(stage: str) -> None:
         log["t"][stage] = round(time.perf_counter() - t0, 3)
 
-    state["source"] = msg.get("source") or state.get("source")
-    state["chapter"] = _unit(msg.get("chapter")) or state.get("chapter")
-    state["forced_mode"] = msg.get("mode") if msg.get("mode") != "AUTO" else None
+    # The Guru picks the text, the lesson and the mode (dialogue_manager.route).
+    # A client may still name a lesson unit or force a mode — the eval and old
+    # kiosks do — but the kiosk no longer asks the student to.
+    if msg.get("chapter"):
+        state["source"] = msg.get("source") or state.get("source")
+        state["chapter"] = _unit(msg.get("chapter"))
+    state["forced_mode"] = msg.get("mode") if msg.get("mode") not in (None, "AUTO") else None
 
     routed = dialogue_manager.route(query, state)
-    mode, state = routed["mode"], routed["state"]
-    log["mode"] = mode
+    mode, state, search = routed["mode"], routed["state"], routed["search"]
+    log["mode"], log["search"] = mode, search
     mark("route")
     await ws.send_json({"type": "mode", "mode": mode})
 
@@ -254,17 +258,18 @@ async def _turn(ws: WebSocket, msg: dict, state: dict, query: str, log: dict,
         await ws.send_json({"type": "done", "refused": True})
         return
 
-    verses = await asyncio.to_thread(retriever.search, query, mode, state)
+    verses = await asyncio.to_thread(retriever.search, search, mode, state)
     # An illustration must earn its place against the question, as the weakest
     # retrieved verse did. A lesson's verses are not scored, so it is exempt.
     lesson = mode == "TEACH" and verses and verses[0]["score"] == 1.0
     verses += await asyncio.to_thread(
         crossref.expand, [v["verse_id"] for v in verses], 2,
-        None if lesson else query, min((v["score"] for v in verses), default=0.0)
+        None if lesson else search, min((v["score"] for v in verses), default=0.0)
     )
     log["verses"] = [v["verse_id"] for v in verses]
     mark("retrieve")
     await ws.send_json({"type": "verses", "items": verses})
+    await ws.send_json(_route_message(mode, verses, lesson))
 
     if mode == "TEACH" and verses:
         state["current_verse_text"] = verses[0]["text"]
@@ -313,6 +318,20 @@ async def _turn(ws: WebSocket, msg: dict, state: dict, query: str, log: dict,
                          {"role": "guru", "text": answer}]
     await ws.send_json({"type": "citations", "ids": cited})
     await ws.send_json({"type": "done"})
+
+
+def _route_message(mode: str, verses: list[dict], lesson: bool) -> dict:
+    """What the Guru chose, for the tag under its answer: the mode, the text
+    most of the top passages come from ("both" when they split evenly), and
+    for a lesson where it stands — "verses 3 to 4 of chapter 2"."""
+    top = [v["source"] for v in verses if not v.get("illustrates")][:config.TOP_K]
+    counts = {s: top.count(s) for s in set(top)}
+    source = None
+    if counts:
+        best = max(counts, key=counts.get)
+        source = "both" if list(counts.values()).count(counts[best]) > 1 else best
+    return {"type": "route", "mode": mode, "source": source,
+            "lesson": prompt_builder._span(verses) if lesson else None}
 
 
 async def _emit_sentence(ws: WebSocket, sentence: str, verses: list[dict],
