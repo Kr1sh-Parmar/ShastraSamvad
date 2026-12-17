@@ -11,6 +11,11 @@ from . import citation_verifier as cv
 from . import config
 from . import dialogue_manager as dm
 
+# Tests that read the built corpus (scripts/00-04). Skipped where it is not
+# built, as in CI, which runs everything else.
+needs_index = pytest.mark.skipif(not config.FAISS_INDEX.exists(),
+                                 reason="corpus index not built (scripts/00-04)")
+
 
 def script(name: str):
     """Import scripts/NN_name.py, whose leading digits make it unimportable."""
@@ -189,6 +194,7 @@ def test_continuing_the_same_chapter_does_not_restart_it():
 
 # --- retrieval strategy ------------------------------------------------------
 
+@needs_index
 def test_teach_walks_the_chapter_from_the_position():
     from . import retriever
     s = dm.new_state() | {"source": "Gita", "chapter": 2, "position": 0}
@@ -202,6 +208,7 @@ def test_teach_walks_the_chapter_from_the_position():
     assert retriever.search("continue", "TEACH", s)[0]["verse_id"] != "gita_2_1"
 
 
+@needs_index
 def test_debate_retrieves_both_sides_and_more_than_counsel():
     # Debate used to fetch TOP_K // 2 per side and, after dedup, argue from 3
     # verses where COUNSEL had 6 — so the model filled the gap from memory and
@@ -220,6 +227,7 @@ def test_debate_retrieves_both_sides_and_more_than_counsel():
     assert {h["verse_id"] for h in hits} - plain
 
 
+@needs_index
 def test_teach_walks_a_mahabharata_parva_in_section_order():
     from . import retriever
     s = dm.new_state() | {"source": "Mahabharata", "chapter": "Adi", "position": 0}
@@ -231,6 +239,7 @@ def test_teach_walks_a_mahabharata_parva_in_section_order():
     assert retriever.search("continue", "TEACH", s)[0]["verse_id"] != "mbh_adi_1"
 
 
+@needs_index
 def test_a_parva_is_ordered_by_section_not_lexically():
     # Sorting ids as strings would teach section 1, 10, 100, 1000, 101 — and a
     # long section's split chunks must follow their own section, not interleave.
@@ -243,6 +252,7 @@ def test_a_parva_is_ordered_by_section_not_lexically():
     assert order[0] == (1, 1)
 
 
+@needs_index
 def test_the_parva_name_is_matched_regardless_of_case():
     from . import retriever
     assert (retriever._lesson_chunks("Mahabharata", "adi")
@@ -279,6 +289,7 @@ def test_switching_from_a_chapter_to_a_parva_restarts_the_lesson():
     assert dm.route("teach me the Adi Parva", s)["state"]["position"] == 0
 
 
+@needs_index
 def test_the_source_filter_does_not_starve_now_the_gita_is_a_minority():
     # The Gita is 11% of 17k chunks. The old flat 8x over-fetch was set when the
     # index held only the Gita and the filter discarded nothing; against the full
@@ -291,6 +302,7 @@ def test_the_source_filter_does_not_starve_now_the_gita_is_a_minority():
             config.DEBATE_TOP_K, q
 
 
+@needs_index
 def test_teach_falls_back_to_search_when_the_chapter_is_unknown():
     from . import retriever
     s = dm.new_state() | {"source": "Gita", "chapter": None}
@@ -469,6 +481,7 @@ def test_an_over_long_paragraph_is_split_instead_of_shipped_whole():
 
 # --- cross-reference (arch doc 4.4) -------------------------------------------
 
+@needs_index
 def test_crossref_illustrates_gita_verses_with_mahabharata_passages():
     # Reads the verse out of the map rather than naming one: which verses carry
     # an illustration is a property of CROSSREF_MIN_SCORE, and hardcoding one
@@ -482,6 +495,7 @@ def test_crossref_illustrates_gita_verses_with_mahabharata_passages():
     assert all(l["text"] and l["score"] >= config.CROSSREF_MIN_SCORE for l in links)
 
 
+@needs_index
 def test_crossref_is_a_curated_map_not_everything_above_the_noise_floor():
     # At the old 0.55 every one of the 1,979 Gita chunks kept a link, so every
     # turn carried an "illustration" whether or not one existed. A verse with no
@@ -521,6 +535,7 @@ def test_piper_audio_transcribes_back():
 
 # --- relevance, routing and ethics (scripts/08_eval_guru.py measures these) ---
 
+@needs_index
 def test_off_topic_question_retrieves_nothing_so_the_llm_is_never_called():
     # The tax question used to retrieve 8 verses; the model wrote a tax answer,
     # every sentence was withheld, and the student waited 8.6s for a refusal.
@@ -531,6 +546,7 @@ def test_off_topic_question_retrieves_nothing_so_the_llm_is_never_called():
         assert retriever.search(q, "COUNSEL", {}) == [], q
 
 
+@needs_index
 def test_a_life_question_still_clears_the_relevance_gate():
     from . import retriever
     for q in ("how do I deal with fear of failure", "how do I overcome laziness",
@@ -538,6 +554,7 @@ def test_a_life_question_still_clears_the_relevance_gate():
         assert retriever.relevance(q) >= config.RELEVANCE_MIN, q
 
 
+@needs_index
 def test_a_doubt_mid_lesson_is_gated_with_its_lesson_not_alone():
     # "what does that mean" names nothing; on its own it is not a question the
     # texts answer. Mid-lesson it is about the verse being taught.
@@ -546,6 +563,7 @@ def test_a_doubt_mid_lesson_is_gated_with_its_lesson_not_alone():
     assert retriever.search("what does that mean", "DOUBT", s)
 
 
+@needs_index
 def test_the_source_filter_tops_up_rather_than_returning_nothing():
     # "who is Bhishma" found no Gita verse in 218 candidates, and the turn fell
     # through to "no scriptural basis" for a question the Mahabharata answers.
@@ -596,6 +614,7 @@ def test_the_prompt_marks_commentary_and_lists_the_citable_anchors():
     assert "[gita_2_31_p3], [gita_2_47])" in p["user"]
 
 
+@needs_index
 def test_crossref_drops_an_illustration_unrelated_to_the_question():
     from . import crossref
     linked = next(iter(crossref._load()))
@@ -776,6 +795,7 @@ def test_a_modern_question_is_mapped_to_the_texts_own_words():
     assert "truthful" not in retriever.concepts("I believe in Krishna")
 
 
+@needs_index
 def test_the_cheating_question_reaches_the_gita_on_duty_not_hospitality_rules():
     # Was gita_3_2 ("my intelligence is bewildered") and five Mahabharata duty
     # lists — hospitality, serving food — which the model read out.
@@ -789,6 +809,7 @@ def test_the_cheating_question_reaches_the_gita_on_duty_not_hospitality_rules():
     assert "gita_17_15" in lie          # "speaking words that are truthful"
 
 
+@needs_index
 def test_counsel_respects_the_source_picker():
     from . import retriever
     for src in ("Gita", "Mahabharata"):
@@ -797,6 +818,7 @@ def test_counsel_respects_the_source_picker():
         assert hits and all(h["source"] == src for h in hits), src
 
 
+@needs_index
 def test_a_named_text_answers_from_its_passages_that_name_the_person():
     # Dense search alone found 1 Gita chunk for Bhishma in 218 candidates and
     # had to top up from the Mahabharata. Keyword search finds the Gita's own
@@ -809,6 +831,7 @@ def test_a_named_text_answers_from_its_passages_that_name_the_person():
     assert hits[0]["source"] == "Mahabharata"
 
 
+@needs_index
 def test_a_mapped_question_is_never_refused_as_off_topic():
     # Scored 0.611 against the 0.64 gate and got "no scriptural basis".
     from . import retriever
@@ -816,6 +839,7 @@ def test_a_mapped_question_is_never_refused_as_off_topic():
                             {"source": "Gita"})
 
 
+@needs_index
 def test_the_query_prefix_is_for_retrieval_only():
     # relevance() and the verifier were calibrated on plain encodings; the
     # prefix must not leak into either.
@@ -870,6 +894,7 @@ def test_no_text_is_picked_unless_the_student_names_one():
     assert s["scope"] is None and not s["lesson_active"]
 
 
+@needs_index
 def test_teach_me_about_a_person_opens_a_lesson_where_they_appear():
     s = dm.new_state()
     r = dm.route("teach me about Karna", s)
@@ -887,6 +912,7 @@ def test_modes_come_from_the_nearest_examples():
         assert dm.classify(q, s) == want, q
 
 
+@needs_index
 def test_with_no_text_named_a_life_question_is_answered_from_the_gita_first():
     from . import retriever
     hits = retriever.search("should i cheat in my exam", "COUNSEL", {"scope": None})
@@ -896,6 +922,7 @@ def test_with_no_text_named_a_life_question_is_answered_from_the_gita_first():
 
 # --- hybrid retrieval ------------------------------------------------------------
 
+@needs_index
 def test_keyword_search_finds_the_passages_that_say_a_rare_name():
     from . import retriever
     retriever.all_records()
@@ -910,6 +937,7 @@ def test_rank_fusion_rewards_agreement_between_the_lists():
     assert set(retriever._fuse([1], [2])) == {1, 2}
 
 
+@needs_index
 def test_every_hit_carries_a_readable_reference():
     from . import retriever
     hit = retriever.search("what is karma yoga", "DOUBT", {"scope": "Gita"})[0]

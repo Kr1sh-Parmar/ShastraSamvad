@@ -1,0 +1,25 @@
+# The checks that need no built corpus: verifier, routing, lessons, prompts,
+# safety screens, chunking. Tests that read data/index are marked needs_index
+# and skip here (the corpus is fetched and built locally by scripts/00-04).
+name: tests
+on:
+  push:
+  pull_request:
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      # CPU torch first: the default wheel pulls ~2 GB of CUDA libraries.
+      - run: pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: pip install -r requirements.txt
+      # bge-small and the NLI cross-encoder download from the hub on first use.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-${{ hashFiles('backend/config.py') }}
+      - run: python -m pytest backend/test_pipeline.py -q
