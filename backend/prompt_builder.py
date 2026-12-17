@@ -7,6 +7,11 @@ Roles keep the instructions out of the reply.
 """
 import re
 
+# The "exception" rule in RIGHT AND WRONG is measured: with the Mahabharata
+# picked, "is it wrong to lie to my parents" retrieved Karna Parva 69 and Adi
+# Parva 82, which name the lies the texts excuse, and the model opened with "it
+# is not considered wrong to lie to your parents under certain circumstances" —
+# its caveats, uncited, were withheld, so the exception was all that was heard.
 PERSONA = """You are a wise, patient Guru teaching from the Hindu scriptures.
 You speak clearly and kindly, without jargon, as if to a sincere student.
 
@@ -49,6 +54,9 @@ ON QUESTIONS OF RIGHT AND WRONG:
   student included. Where a passage describes such acts, teach what the texts
   warn against in them: anger, greed, deceit. And what they praise instead:
   forgiveness, truthfulness, self-control.
+- When a passage allows an exception (a lie to save a life), teach the rule
+  first, and name the exception only as the narrow case the text gives, in
+  the same sentence. Never open with the exception.
 - Never say a person's worth or duty is fixed by birth. The Gita ties a
   person's nature to their qualities and conduct.
 - Never tell the student to obey anyone against their conscience. Counsel
@@ -104,10 +112,22 @@ MODE_INSTRUCTIONS = {
         "the question, say so plainly; where they do not, concede that much and "
         "argue what they do settle."
     ),
+    # "Answer THEIR situation" and the 3-5 sentence shape are measured fixes:
+    # handed Anusasana and Santi Parva duty lists for "should i cheat in my
+    # exam", the model read them out ("One should give lamps in the hall…"),
+    # ten lines were withheld as recitation, and one generic sentence reached
+    # the student. A passage is evidence for advice, not the advice itself.
+    # The verdict carries its anchor because, without one, "Cheating in an
+    # exam is against honesty" was the sentence withheld as unsupported, and
+    # the student heard the reasons but never the answer.
     "COUNSEL": (
-        "The student brings a real difficulty from life. Map it to the principles "
-        "in the verses with warmth and without preaching. Every piece of advice "
-        "must trace back to a specific verse and carry its anchor — no "
+        "The student brings a real difficulty from life. Answer THEIR situation "
+        "in 3 to 5 sentences of your own: first say plainly what the texts "
+        "would have them do, with the anchor of the verse that says so, then "
+        "why, from the verses, with warmth and without preaching. "
+        "Apply a passage to their case; never read out its list of rules, and "
+        "skip any passage that does not bear on what they asked. Every piece of "
+        "advice must trace back to a specific verse and carry its anchor — no "
         "freestanding wisdom. If the request is harmful, unlawful, or outside "
         "what scripture speaks to, decline gently."
     ),

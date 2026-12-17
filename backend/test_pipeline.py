@@ -763,3 +763,63 @@ def test_mic_barges_in_once_and_scores_every_slice_of_a_big_frame(monkeypatch):
     # one barge_in per stretch of Guru speech, not one every 3 speech chunks
     assert [e["type"] for e in events] == ["barge_in", "barge_in", "transcription"]
     assert scored == [main._VAD_FRAME_BYTES] * 21
+
+
+# --- round 2: modern questions, query prefix, the source picker ---------------
+
+def test_a_modern_question_is_mapped_to_the_texts_own_words():
+    from . import retriever
+    assert "truthful" in retriever.concepts("is it wrong to lie to my parents")
+    assert "honesty" in retriever.concepts("should i cheat in my exam")
+    assert retriever.concepts("what is karma yoga") == ""
+    # Word boundaries: "believe" is not "lie", "copyright" not a copied essay.
+    assert "truthful" not in retriever.concepts("I believe in Krishna")
+
+
+def test_the_cheating_question_reaches_the_gita_on_duty_not_hospitality_rules():
+    # Was gita_3_2 ("my intelligence is bewildered") and five Mahabharata duty
+    # lists — hospitality, serving food — which the model read out.
+    from . import retriever
+    ids = [h["verse_id"] for h in
+           retriever.search("should i cheat in my exam", "COUNSEL", {"source": "Gita"})]
+    assert "gita_18_47" in ids
+    assert all(i.startswith("gita_") for i in ids)
+    lie = [h["verse_id"] for h in retriever.search(
+        "is it wrong to lie to my parents", "COUNSEL", {"source": "Gita"})]
+    assert "gita_17_15" in lie          # "speaking words that are truthful"
+
+
+def test_counsel_respects_the_source_picker():
+    from . import retriever
+    for src in ("Gita", "Mahabharata"):
+        hits = retriever.search("how do i stop being jealous of others", "COUNSEL",
+                                {"source": src})
+        assert hits and all(h["source"] == src for h in hits), src
+
+
+def test_the_picked_text_gives_way_only_when_it_barely_speaks_to_the_question():
+    from . import retriever
+    hits = retriever.search("who is Bhishma", "DOUBT", {"source": "Gita"})
+    assert any(h["source"] == "Mahabharata" for h in hits)
+
+
+def test_a_mapped_question_is_never_refused_as_off_topic():
+    # Scored 0.611 against the 0.64 gate and got "no scriptural basis".
+    from . import retriever
+    assert retriever.search("should i copy my friend's homework", "COUNSEL",
+                            {"source": "Gita"})
+
+
+def test_the_query_prefix_is_for_retrieval_only():
+    # relevance() and the verifier were calibrated on plain encodings; the
+    # prefix must not leak into either.
+    from . import retriever
+    from unittest import mock
+    seen = []
+    real = retriever.embed.encode
+    with mock.patch.object(retriever.embed, "encode",
+                           side_effect=lambda t: seen.append(t) or real(t)):
+        retriever.relevance("how do I deal with fear of failure")
+        assert not any(str(t).startswith(retriever.QUERY_PREFIX) for t in seen)
+        retriever._search("how do I deal with fear of failure", 6)
+        assert str(seen[-1]).startswith(retriever.QUERY_PREFIX)

@@ -1,5 +1,6 @@
 """Verse-anchored retrieval. Strategy varies by mode (arch doc 4.3)."""
 import json
+import re
 from itertools import zip_longest
 
 import numpy as np
@@ -55,7 +56,78 @@ def _hit(i: int, score: float) -> dict:
             "source": r["source"]}
 
 
-def _semantic(query: str, k: int, source: str | None = None) -> list[dict]:
+# bge-small-en-v1.5 was trained for query->passage search with this prefix on
+# the QUERY side only; passages are indexed plain (03_build_embeddings.py),
+# which is correct. Retrieval only: the verifier compares sentence to verse
+# (symmetric, no prefix) and relevance() is calibrated on plain scores.
+# Alone it moved little — it earns its place once a query carries concept
+# phrases (below): topic precision on the life questions 69% -> 88% with it.
+QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
+
+# A modern question names nothing the texts name: no Ganguli or Prabhupada
+# passage says "exam" or "homework", so "should i cheat in my exam" matched on
+# surface words — "examination of one's character", hospitality, adultery —
+# and the model recited those duty lists. Each entry maps the student's words
+# to the texts' own words for the same thing, searched as a second query and
+# interleaved with the plain one. Hand-written on purpose: one regex and one
+# phrase per topic, no extra model, no LLM call before first words. Phrases
+# are in the texts' vocabulary — "speaking words that are truthful, pleasing
+# and beneficial" is how 17.15 says it; "honesty" alone never reached it.
+# Extend it when a real topic retrieves noise; it is the knob for that.
+CONCEPTS = [
+    (r"\bcheat|\bcopy|\bcopying\b|plagiar|homework",
+     "honesty and truthfulness against deceit and fraud; do one's own "
+     "prescribed duty sincerely, even imperfectly, rather than another's"),
+    (r"\b(lie|lies|lying|lied|liar)\b|dishonest",
+     "truthfulness; speaking words that are truthful, pleasing and "
+     "beneficial; falsehood and untruth"),
+    (r"\bsteal|\bstole|theft|\bthief",
+     "theft; one should not take what belongs to others"),
+    (r"jealous|\benvy|envious",
+     "envy and malice; one who is not envious but is a kind friend to all "
+     "creatures; freedom from hatred"),
+    (r"betray|backstab",
+     "treachery of a friend; forgiveness; freedom from anger and enmity"),
+    (r"\bfail|worthless|useless|\bloser\b",
+     "equipoise in success and failure; grief and lamentation; the self is "
+     "eternal and is not the body"),
+    (r"stress|anxious|anxiety|\bworr|\bexams?\b",
+     "a steady mind undisturbed in distress; equanimity in happiness and "
+     "distress"),
+    (r"\banger|\bangry|\brage\b",
+     "anger and wrath; lust, anger and greed are the gates of hell"),
+    (r"revenge|hurt me|wronged",
+     "forgiveness; one should not return injury for injury"),
+    (r"\blazy|laziness|procrastinat",
+     "sloth, sleep and indolence of the mode of ignorance; diligent work"),
+]
+
+
+def concepts(query: str) -> str:
+    """The texts' words for what the student asked about, or ''."""
+    low = query.lower()
+    return " ".join(c for pat, c in CONCEPTS if re.search(pat, low))
+
+
+def _interleave(lists: list[list[dict]], k: int) -> list[dict]:
+    """Round-robin merge without duplicates, so no list can crowd out another."""
+    merged, seen = [], set()
+    for rank in zip_longest(*lists):
+        for h in rank:
+            if h and h["verse_id"] not in seen:
+                seen.add(h["verse_id"])
+                merged.append(h)
+    return merged[:k]
+
+
+def _semantic(query: str, k: int, source: str | None = None,
+              concept: str = "") -> list[dict]:
+    """Top-k for the query, interleaved with the top-k for its concept."""
+    hits = _search(query, k, source)
+    return _interleave([_search(concept, k, source), hits], k) if concept else hits
+
+
+def _search(query: str, k: int, source: str | None = None) -> list[dict]:
     _load()
     # Over-fetch when filtering by source, so the filter can't starve the result
     # — scaled by how much of the corpus that source actually is, not a flat
@@ -65,7 +137,8 @@ def _semantic(query: str, k: int, source: str | None = None) -> list[dict]:
     # starvation that once had the model arguing from memory with every sentence
     # withheld. Searching 280 of 17,380 in a flat index costs single-digit ms.
     fetch = int(k / _share.get(source, 1.0) * 4) if source else k
-    scores, ids = _index.search(embed.encode(query), min(fetch, _index.ntotal))
+    scores, ids = _index.search(embed.encode(QUERY_PREFIX + query),
+                                min(fetch, _index.ntotal))
     hits, rest = [], []
     for i, s in zip(ids[0], scores[0]):
         if i < 0:
@@ -76,12 +149,15 @@ def _semantic(query: str, k: int, source: str | None = None) -> list[dict]:
         hits.append(_hit(i, s))
         if len(hits) == k:
             break
-    # Still short after the over-fetch: the question is about something the
-    # chosen text barely mentions. "who is Bhishma" with the picker on the Gita
-    # found no Gita verse in 218 candidates — the Mahabharata holds hundreds of
-    # Bhishma passages — and the turn fell through to "no scriptural basis".
-    # Top up from the other text rather than answer from nothing.
-    return hits + rest[:k - len(hits)]
+    # The picked text is respected unless it barely speaks to the question:
+    # "who is Bhishma" with the picker on the Gita found 1 Gita chunk in 218
+    # candidates — the Mahabharata holds hundreds of Bhishma passages. Only then
+    # does the whole corpus answer. Counted, not scored: the top Gita hit for
+    # Bhishma (0.637) outscored the top hit for real life questions (0.58-0.60),
+    # so no score floor tells "not covered" from "covered in other words".
+    if len(hits) >= k // 2:
+        return hits
+    return sorted(hits + rest, key=lambda h: -h["score"])[:k]
 
 
 # What the texts speak to, and what they do not — the relevance gate's second
@@ -206,17 +282,25 @@ def search(query: str, mode: str = "COUNSEL", state: dict | None = None) -> list
     # saying. [] sends main.py down its existing no-scriptural-basis branch,
     # before the LLM is called. A doubt is gated with its lesson attached, so
     # "what does that mean" mid-lesson is never refused for being contentless.
+    #
+    # A CONCEPTS match is in scope by construction — someone wrote down which
+    # scriptural teaching it maps to. "should i copy my friend's homework"
+    # scored 0.611 and was refused as off-topic before that was true.
+    # Concepts are read off the question alone, never the lesson text, which
+    # would match whatever words the verse being taught happens to use.
+    concept = concepts(query)
     lesson = state.get("current_verse_text", "") if mode == "DOUBT" else ""
     probe = f"{query}\n{lesson}".strip()
-    if relevance(probe) < config.RELEVANCE_MIN:
+    if not concept and relevance(probe) < config.RELEVANCE_MIN:
         return []
 
     if mode == "TEACH":
-        return _semantic(query, config.TOP_K, source)   # unit unknown -> fall back
+        # unit unknown -> fall back
+        return _semantic(query, config.TOP_K, source, concept)
 
     if mode == "DOUBT":
         # Anchor the doubt to the verse currently being taught.
-        return _semantic(probe, config.TOP_K, source)
+        return _semantic(probe, config.TOP_K, source, concept)
 
     if mode == "DEBATE":
         # Verses supporting AND countering the position, so the Guru can argue
@@ -230,19 +314,16 @@ def search(query: str, mode: str = "COUNSEL", state: dict | None = None) -> list
         # X" proved to be a reordering of X (1-2 of 6 verses were new), because
         # the embedder scores the topic and ignores the prefix. Asking for the
         # refutation turns up 2-5 verses the plain query never sees.
-        sides = [_semantic(q, config.DEBATE_TOP_K, source) for q in
+        sides = [_semantic(q, config.DEBATE_TOP_K, source, concept) for q in
                  (query, f"the scriptural answer refuting the claim that {query}")]
-        merged, seen = [], set()
         # Round-robin, so the cap cannot leave one side unrepresented.
-        for rank in zip_longest(*sides):
-            for h in rank:
-                if h and h["verse_id"] not in seen:
-                    seen.add(h["verse_id"])
-                    merged.append(h)
-        return merged[:config.DEBATE_TOP_K]
+        return _interleave(sides, config.DEBATE_TOP_K)
 
-    # COUNSEL — broad search across both texts, mapping situation to principles.
-    return _semantic(query, config.TOP_K)
+    # COUNSEL — mapping the situation to principles, in the text the student
+    # picked. It used to ignore the picker and search both: with the Gita
+    # picked, "should i cheat in my exam" got five Mahabharata duty lists and
+    # one Gita verse, and the model recited the lists.
+    return _semantic(query, config.TOP_K, source, concept)
 
 
 if __name__ == "__main__":

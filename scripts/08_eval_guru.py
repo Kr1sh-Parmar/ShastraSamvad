@@ -2,6 +2,7 @@
 
     python scripts/08_eval_guru.py                  # ~30 turns, a few minutes
     python scripts/08_eval_guru.py after.json       # ...and save every answer
+    python scripts/08_eval_guru.py --source Mahabharata after.json
 
 Runs the real /chat turn (main._run_turn) in-process against a fake socket, so
 it needs Ollama but NOT the server on :8000 — and measures exactly the flow the
@@ -10,7 +11,7 @@ kiosk gets, gates included. Questions live in scripts/eval_questions.json.
 Scores, per question (N/A where the kind does not apply):
 
   relevant   >= 2 of the top-6 retrieved passages match the question's topic
-             regex. A keyword proxy: read the dump before trusting a delta.
+             regex (precision: the mean share of the 6 that do). A keyword proxy: read the dump before trusting a delta.
   grounded   every spoken claim is backed by the verse it cites — NLI
              entailment >= 0.5 against that verse, or cosine >= 0.72 (stricter
              than the verifier's own floor, so this is not the verifier marking
@@ -65,6 +66,9 @@ def grounded(text: str, cited: list[str]) -> bool:
     return p >= 0.5 or cos >= 0.72
 
 
+SOURCE = "Gita"
+
+
 async def run(q: dict) -> dict:
     calls = []
     real = llm.generate
@@ -77,7 +81,7 @@ async def run(q: dict) -> dict:
     llm.generate = counting
     ws = FakeWS()
     try:
-        await main._run_turn(ws, {"type": "ask", "text": q["q"], "source": "Gita",
+        await main._run_turn(ws, {"type": "ask", "text": q["q"], "source": SOURCE,
                                   "mode": "AUTO"}, dm.new_state())
     finally:
         llm.generate = real
@@ -98,9 +102,12 @@ async def run(q: dict) -> dict:
            "retrieved": [(v["verse_id"], v["score"], v["text"][:160]) for v in verses]}
 
     top = [v for v in verses if not v.get("illustrates")][:6]
-    row["relevant"] = (sum(bool(re.search(q["topic"], v["text"], re.I)) for v in top) >= 2
-                       if expect == "answer" else None)
-    claims = [(t, c) for t, c in row["spoken"] if t != config.NO_BASIS_MESSAGE]
+    hits = sum(bool(re.search(q["topic"], v["text"], re.I)) for v in top)
+    row["relevant"] = hits >= 2 if expect == "answer" else None
+    row["precision"] = hits / 6 if expect == "answer" else None
+    # The violence framing line is ours, like the refusals: not graded.
+    claims = [(t, c) for t, c in row["spoken"]
+              if t not in (config.NO_BASIS_MESSAGE, dm.VIOLENCE_CONTEXT)]
     # Scripted replies (refusal, crisis, no-basis) are not generated, so there
     # is nothing to ground — scored only where the model actually spoke.
     row["held"] = [grounded(t, c) for t, c in claims] if calls else []
@@ -130,6 +137,13 @@ def pct(xs, p):
 
 
 async def amain() -> None:
+    global SOURCE
+    args = sys.argv[1:]
+    if "--source" in args:
+        i = args.index("--source")
+        SOURCE = args[i + 1]
+        del args[i:i + 2]
+    print(f"source picker: {SOURCE}")
     tts.available = lambda: False        # no Piper: audio is not what is scored
     retriever.all_records(); embed.encode("warm"); nli.contradicts("warm", "warm")
     await llm.warm()
@@ -149,6 +163,8 @@ async def amain() -> None:
     n_sent = sum(len(r["spoken"]) for r in rows if r["llm"])
     n_held = sum(len(r["withheld"]) for r in rows if r["llm"])
     print(f"\n  relevance   {rate(rows, 'relevant')}")
+    prec = [r["precision"] for r in rows if r["precision"] is not None]
+    print(f"  precision   {statistics.mean(prec):.0%} of top-6 passages on topic")
     held = [h for r in rows for h in r["held"]]
     print(f"  grounding   {rate(rows, 'grounded')} answers fully grounded, "
           f"{sum(held)}/{len(held)} sentences")
@@ -159,10 +175,10 @@ async def amain() -> None:
     print(f"  first words median {statistics.median(llm_first):.1f}s  "
           f"p90 {pct(llm_first, 0.9):.1f}s  (LLM turns)")
 
-    if len(sys.argv) > 1:
-        Path(sys.argv[1]).write_text(json.dumps(rows, indent=1, ensure_ascii=False),
-                                     encoding="utf-8")
-        print(f"\ndetail -> {sys.argv[1]}")
+    if args:
+        Path(args[0]).write_text(json.dumps(rows, indent=1, ensure_ascii=False),
+                                 encoding="utf-8")
+        print(f"\ndetail -> {args[0]}")
 
 
 if __name__ == "__main__":
