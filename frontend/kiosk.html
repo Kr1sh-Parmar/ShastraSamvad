@@ -11,6 +11,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <title>Shastra Samvad — Kiosk</title>
+<link rel="icon" href="data:,">
 <style>
   :root {
     --bg: #14110e;
@@ -24,7 +25,7 @@
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
   html, body {
     background: var(--bg); color: var(--ink);
-    font: 22px/1.6 Georgia, "Iowan Old Style", serif;
+    font: calc(22px * var(--scale, 1))/1.6 Georgia, "Iowan Old Style", serif;
     width: 100vw; height: 100vh; overflow: hidden; /* kiosk: no scroll chrome */
     user-select: none; -webkit-user-select: none;
     touch-action: pan-x pan-y; /* scroll yes, pinch-zoom / double-tap-zoom no */
@@ -41,11 +42,7 @@
   h1 { touch-action: none; } /* the 5 s admin hold must not turn into a pan */
   h1 small { color: var(--dim); font-size: 14px; letter-spacing: .12em; display: block; }
 
-  select {
-    font: inherit; font-size: 18px; color: var(--ink); background: var(--panel);
-    border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px;
-    min-height: 52px;
-  }
+  #newBtn { font-size: 18px; }
 
   .body { display: grid; grid-template-columns: 1fr 360px; min-height: 0; }
   @media (max-width: 900px) { .body { grid-template-columns: 1fr; } aside { display: none; } }
@@ -53,15 +50,29 @@
   .log { overflow-y: auto; overflow-x: hidden; padding: 16px 20px; display: flex; flex-direction: column; gap: 18px; overflow-wrap: anywhere; }
   .turn { max-width: 100%; }
   .turn.student { align-self: flex-end; text-align: right; color: var(--dim); font-style: italic; }
-  .turn.guru { color: var(--guru); font-size: 24px; }
+  .turn.guru { color: var(--guru); font-size: calc(24px * var(--scale, 1)); }
   .turn .who { font-size: 14px; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); margin-bottom: 6px; font-family: system-ui, sans-serif; }
   .turn.ungrounded { border-left: 3px solid #8a6d3b; padding-left: 12px; }
   .note { font-family: system-ui, sans-serif; font-size: 16px; color: #c9a86a; margin-top: 6px; }
-  .badge {
-    display: inline-block; font-family: system-ui, sans-serif; font-size: 14px;
-    letter-spacing: .14em; padding: 3px 10px; border-radius: 999px;
-    border: 1px solid var(--gold); color: var(--gold); margin-left: 8px;
+  /* The Guru's choice for this turn, under "GURU": tap it for why. */
+  details.route { display: inline-block; margin-left: 8px; vertical-align: middle; }
+  details.route summary {
+    list-style: none; cursor: pointer; display: inline-block;
+    font-family: system-ui, sans-serif; font-size: 14px; letter-spacing: .1em;
+    padding: 3px 10px; border-radius: 999px; border: 1px solid var(--gold); color: var(--gold);
+    text-transform: none;
   }
+  details.route summary::-webkit-details-marker { display: none; }
+  details.route[open] { display: block; margin: 6px 0 0; }
+  details.route p { font-family: system-ui, sans-serif; font-size: 15px; letter-spacing: 0;
+    text-transform: none; color: var(--dim); margin-top: 6px; max-width: 60ch; }
+
+  /* First screen: what can I ask? */
+  .welcome { margin: auto 0; display: flex; flex-direction: column; gap: 14px; }
+  .welcome h2 { font-weight: 500; color: var(--guru); font-size: calc(26px * var(--scale, 1)); }
+  .welcome p { color: var(--dim); font-size: 18px; font-family: system-ui, sans-serif; }
+  .starters { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+  .starters button { text-align: left; font-size: 18px; line-height: 1.35; }
   .withheld {
     font-family: system-ui, sans-serif; font-size: 16px; color: #b98d8d;
     border-left: 3px solid #6d3b3b; padding: 5px 0 5px 12px; margin-top: 8px;
@@ -77,7 +88,7 @@
 
   aside { background: var(--panel); border-left: 1px solid var(--line); overflow-y: auto; overflow-x: hidden; padding: 16px; }
   aside h2 { font-size: 14px; letter-spacing: .16em; text-transform: uppercase; color: var(--dim); font-weight: 500; margin-bottom: 12px; font-family: system-ui, sans-serif; }
-  .verse { border-left: 3px solid var(--line); padding: 6px 0 6px 12px; margin-bottom: 14px; font-size: 17px; min-height: 48px; cursor: pointer; }
+  .verse { border-left: 3px solid var(--line); padding: 6px 0 6px 12px; margin-bottom: 14px; font-size: calc(17px * var(--scale, 1)); min-height: 48px; cursor: pointer; }
   .verse:active { background: var(--line); }
   .verse.cited { border-left-color: var(--gold); }
   .verse .ref { font-family: system-ui, sans-serif; font-size: 14px; letter-spacing: .06em; color: var(--gold); display: block; margin-bottom: 4px; }
@@ -139,17 +150,12 @@
 <div class="app">
   <header>
     <h1>Shastra Samvad<small>OFFLINE · GURU–SHISHYA · KIOSK</small></h1>
-    <select id="sourceSel"></select>
-    <select id="chapterSel"></select>
-    <select id="modeSel">
-      <option>AUTO</option><option>TEACH</option><option>DOUBT</option>
-      <option>DEBATE</option><option>COUNSEL</option>
-    </select>
+    <button id="newBtn">new conversation</button>
     <button id="gearBtn" aria-label="Settings">⚙</button>
   </header>
 
   <div class="body">
-    <div class="log" id="log"></div>
+    <div class="log" id="log" aria-live="polite"></div>
     <aside>
       <h2>Verses consulted</h2>
       <div id="verses"><p class="none-yet">none yet</p></div>
@@ -177,6 +183,8 @@
   <input type="range" id="volRange" min="0" max="1" step="0.05">
   <label for="bargeRange">Barge-in threshold (lower = interrupts more easily): <span id="bargeVal"></span></label>
   <input type="range" id="bargeRange" min="0.02" max="0.3" step="0.01">
+  <label for="scaleRange">Text size: <span id="scaleVal"></span></label>
+  <input type="range" id="scaleRange" min="0.8" max="1.5" step="0.05">
   <label>Mic level now (talk: it should cross the threshold; silence: it shouldn't)</label>
   <meter id="micMeter" min="0" max="0.3" value="0"></meter>
 </dialog>
@@ -190,11 +198,9 @@ const MAX_VERSE_CHARS = 230;
 const NO_BASIS_PREFIX = "I cannot find scriptural basis";
 
 // --- state --------------------------------------------------------------
-let texts = [];
-let source = "Gita";
-let chapter = "";
-let mode = "AUTO";
-let turns = [];       // {who, text, mode, withheld: []}
+// No book, chapter or mode picker: the Guru chooses each turn and says what it
+// chose in the tag under its answer (the server's "route" message).
+let turns = [];       // {who, text, mode, route, withheld: []}
 let cited = [];
 let busy = false;
 let audible = false;
@@ -210,9 +216,6 @@ const el = {
   askBtn: document.getElementById("askBtn"),
   recBtn: document.getElementById("recBtn"),
   interruptBtn: document.getElementById("interruptBtn"),
-  sourceSel: document.getElementById("sourceSel"),
-  chapterSel: document.getElementById("chapterSel"),
-  modeSel: document.getElementById("modeSel"),
 };
 
 // state: ready | lost | thinking | speaking | listening | error | refused (drives the colour)
@@ -223,7 +226,7 @@ function settle() {
 }
 
 // --- settings: persisted per device, because real mics/speakers need calibrating ---
-const settings = { volume: 1, bargeThreshold: 0.08 };
+const settings = { volume: 1, bargeThreshold: 0.08, scale: 1 };
 try {
   const saved = JSON.parse(localStorage.getItem("shastra.settings") || "{}");
   for (const k of Object.keys(settings)) if (Number.isFinite(saved[k])) settings[k] = saved[k];
@@ -234,7 +237,11 @@ const volRange = document.getElementById("volRange");
 const bargeRange = document.getElementById("bargeRange");
 const settingsDlg = document.getElementById("settingsDlg");
 const micMeter = document.getElementById("micMeter");
+const scaleRange = document.getElementById("scaleRange");
 function paintSettings() {
+  scaleRange.value = settings.scale;
+  document.getElementById("scaleVal").textContent = Math.round(settings.scale * 100) + "%";
+  document.documentElement.style.setProperty("--scale", settings.scale);
   volRange.value = settings.volume;
   bargeRange.value = settings.bargeThreshold;
   document.getElementById("volVal").textContent = Math.round(settings.volume * 100) + "%";
@@ -243,6 +250,10 @@ function paintSettings() {
 volRange.addEventListener("input", () => {
   settings.volume = Number(volRange.value);
   if (currentAudio) currentAudio.volume = settings.volume;
+  paintSettings(); saveSettings();
+});
+scaleRange.addEventListener("input", () => {
+  settings.scale = Number(scaleRange.value);
   paintSettings(); saveSettings();
 });
 bargeRange.addEventListener("input", () => {
@@ -265,7 +276,7 @@ el.verses.addEventListener("click", async (e) => {
   if (!card) return;
   const id = card.dataset.id;
   const fallback = currentVerses.find((v) => v.verse_id === id);
-  document.getElementById("verseRef").textContent = id;
+  document.getElementById("verseRef").textContent = (fallback && fallback.ref) || id;
   document.getElementById("verseText").textContent = fallback ? fallback.text : "loading…";
   verseDlg.showModal();
   try {
@@ -293,29 +304,15 @@ for (const ev of ["pointerup", "pointerleave", "pointercancel"]) {
 // A touch long-press would otherwise open Chromium's context menu.
 document.addEventListener("contextmenu", (e) => e.preventDefault());
 
-// --- fetch chapter/parva picker data ------------------------------------
-fetch(`${BACKEND_HTTP}/texts`)
-  .then((r) => r.json())
-  .then((t) => { texts = t; renderSourceOptions(); renderChapterOptions(); })
-  .catch(() => {});
-
-function renderSourceOptions() {
-  const sources = texts.length ? texts.map((t) => t.source) : ["Gita"];
-  el.sourceSel.innerHTML = sources.map((s) => `<option${s === source ? " selected" : ""}>${s}</option>`).join("");
-}
-function renderChapterOptions() {
-  const chapters = (texts.find((t) => t.source === source) || {}).chapters || [];
-  const label = source === "Gita" ? "any chapter" : "any parva";
-  const opt = (c) => `<option value="${c}">${source === "Gita" ? "Chapter " + c : c + " Parva"}</option>`;
-  el.chapterSel.innerHTML = `<option value="">${label}</option>` + chapters.map(opt).join("");
-}
-el.sourceSel.addEventListener("change", () => {
-  source = el.sourceSel.value;
-  chapter = ""; // chapter 2 is not a parva, and vice versa
-  renderChapterOptions();
+// --- new conversation: the server forgets the lesson, topic and history ----
+document.getElementById("newBtn").addEventListener("click", () => {
+  stopSpeaking();
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "reset" }));
+  turns = []; cited = []; busy = false;
+  renderVerses([]);
+  render();
+  settle();
 });
-el.chapterSel.addEventListener("change", () => { chapter = el.chapterSel.value; });
-el.modeSel.addEventListener("change", () => { mode = el.modeSel.value; });
 
 // --- websocket, with the same reconnect-on-its-own behaviour as page.jsx ---
 // A kiosk has no user to notice a dead tab and reload it, so connect() checks
@@ -364,14 +361,22 @@ connect();
 function handle(msg) {
   switch (msg.type) {
     case "mode":
-      setStatus(`${msg.mode.toLowerCase()} — consulting the texts…`, "thinking");
+      setStatus("searching the texts…", "thinking");
       turns.push({ who: "guru", mode: msg.mode, text: "", withheld: [] });
       render();
       break;
     case "verses":
       renderVerses(msg.items);
       cited = [];
+      if (msg.items && msg.items.length) setStatus("the Guru is reflecting…", "thinking");
       break;
+    case "route": {
+      const g = lastGuru();
+      if (g) { g.route = msg; render(); }
+      break;
+    }
+    case "reset":
+      break; // the page cleared itself when it asked
     case "sentence": {
       setStatus("the Guru is speaking…", "speaking");
       const g = lastGuru();
@@ -426,12 +431,52 @@ function lastGuru() {
 }
 
 // --- rendering (no framework: rebuild the log + verse panel on change) ----
+const STARTERS = [
+  "How do I deal with fear of failure?",
+  "Teach me chapter 2 of the Gita",
+  "Who was Karna?",
+  "Is it ever right to lie?",
+  "Teach me about Draupadi",
+  "Working without caring about results is unrealistic",
+];
+const MODE_LABEL = { TEACH: "Lesson", DOUBT: "Answer", DEBATE: "Debate", COUNSEL: "Counsel" };
+const MODE_WHY = {
+  TEACH: "You asked to be taught, so the Guru walks the text in order. Say “go on” for the next verses.",
+  DOUBT: "You asked about the texts, so the Guru answers from the passages that tell of it.",
+  DEBATE: "You challenged a position, so the Guru argues the scriptural side and answers your strongest point.",
+  COUNSEL: "You brought something from your own life, so the Guru counsels from the texts — the Gita first.",
+};
+const SOURCE_LABEL = { Gita: "Bhagavad-gita", Mahabharata: "Mahabharata", both: "Gita & Mahabharata" };
+
+function routeTag(t) {
+  const r = t.route || (t.mode ? { mode: t.mode } : null);
+  if (!r) return "";
+  const where = r.lesson ? r.lesson : (SOURCE_LABEL[r.source] || "");
+  const label = [MODE_LABEL[r.mode] || r.mode, where].filter(Boolean).join(" · ");
+  const why = (MODE_WHY[r.mode] || "") +
+    (r.source && r.source !== "both" ? ` Most of the passages came from the ${SOURCE_LABEL[r.source]}.` : "");
+  return `<details class="route"><summary>${escapeHtml(label)}</summary><p>${escapeHtml(why)}</p></details>`;
+}
+
+function welcome() {
+  return `<div class="welcome">
+    <h2>Ask the Guru anything — about life, or about the Gita and the Mahabharata.</h2>
+    <p>No need to choose a book or a mode: the Guru finds the passages and decides how to answer. Tap one to begin, or tap speak.</p>
+    <div class="starters">${STARTERS.map((q) => `<button data-ask="${escapeHtml(q)}">${escapeHtml(q)}</button>`).join("")}</div>
+  </div>`;
+}
+el.log.addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-ask]");
+  if (b) ask(b.dataset.ask);
+});
+
 function render() {
+  if (!turns.length) { el.log.innerHTML = welcome(); updateComposer(); return; }
   el.log.innerHTML = turns.map((t) => {
     if (t.who === "student") {
       return `<div class="turn student"><div class="who">You</div>${escapeHtml(t.text)}</div>`;
     }
-    const badge = t.mode ? `<span class="badge">${t.mode}</span>` : "";
+    const badge = routeTag(t);
     const body = t.text ? escapeHtml(t.text) : `<span class="dim-dots">…</span>`;
     // Folded into one tappable line: the guardrail stays visible for a demo
     // without a wall of red lines burying the answer the student came for.
@@ -471,7 +516,7 @@ function paintVerses() {
     const text = v.text.length > MAX_VERSE_CHARS ? v.text.slice(0, MAX_VERSE_CHARS) + "…" : v.text;
     const illustrates = v.illustrates ? " · illustration" : "";
     return `<div class="verse${isCited ? " cited" : ""}" data-id="${escapeHtml(v.verse_id)}">
-      <span class="ref">${escapeHtml(v.verse_id)}${illustrates} ›</span>
+      <span class="ref">${escapeHtml(v.ref || v.verse_id)}${illustrates} ›</span>
       <p>${escapeHtml(text)}</p>
     </div>`;
   }).join("");
@@ -618,16 +663,7 @@ function ask(text) {
   turns.push({ who: "student", text });
   busy = true;
   setStatus("thinking…", "thinking");
-  ws.send(JSON.stringify({
-    // Raw, not Number(): a Gita chapter is "2" but a Mahabharata parva is
-    // "Udyoga", and Number("Udyoga") is NaN, which JSON.stringify writes as
-    // null — the backend normalizes a numeric string back to a number.
-    type: "ask",
-    text,
-    source,
-    chapter: chapter || null,
-    mode,
-  }));
+  ws.send(JSON.stringify({ type: "ask", text }));
   el.input.value = "";
   render();
 }

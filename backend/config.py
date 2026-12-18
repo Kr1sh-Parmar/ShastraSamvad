@@ -13,6 +13,7 @@ CROSSREF = DATA / "crossref"
 CORPUS_JSONL = CHUNKS / "corpus.jsonl"
 FAISS_INDEX = INDEX / "corpus.faiss"
 ID_MAP = INDEX / "id_map.json"
+FTS_INDEX = INDEX / "corpus_fts.db"   # keyword index, built on first use
 CROSSREF_MAP = CROSSREF / "gita_to_mbh.json"
 
 # --- models ---
@@ -214,6 +215,9 @@ PIPER_VOICE = ROOT / "piper" / "en_US-lessac-medium.onnx"
 
 # --- server ---
 PORT = 8000
+# One JSON line per turn (query, mode, verses, withheld reasons, timings), so
+# real use can be turned into eval rows. None turns it off.
+TURN_LOG = DATA / "logs" / "turns.jsonl"
 # The UI is served from this same origin (GET /), so no CORS is needed.
 
 # --- embedded deployment ---
@@ -236,6 +240,7 @@ PORT = 8000
 #   Whisper (base.en)                    ~150 MB
 #   Piper TTS                            ~60 MB
 #   FAISS index + corpus                 ~50 MB
+#   FTS5 keyword index (SQLite)          ~25 MB on disk, page cache only
 #   --------------------------------------------
 #   Total                                ~2.8 GB   -> ~5 GB left for OS/buffers on 8GB
 #
@@ -257,3 +262,8 @@ if EMBEDDED_MODE:
     LLM_USE_OLLAMA = False
     STT_USE_WHISPER_CPP = True
     VAD_USE_SILERO = True
+
+# The on-device tuning knob for Jetson bring-up: SHASTRA_GPU_LAYERS=-1 offloads
+# every layer to CUDA, a smaller number trades speed for memory. An env var, so
+# finding the right value on the board needs no code change.
+LLM_GPU_LAYERS = int(os.environ.get("SHASTRA_GPU_LAYERS", LLM_GPU_LAYERS))

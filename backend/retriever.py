@@ -1,6 +1,8 @@
 """Verse-anchored retrieval. Strategy varies by mode (arch doc 4.3)."""
 import json
 import re
+import sqlite3
+import threading
 from itertools import zip_longest
 
 import numpy as np
@@ -53,7 +55,7 @@ def all_records() -> list[dict]:
 def _hit(i: int, score: float) -> dict:
     r = _records[i]
     return {"verse_id": r["id"], "text": r["text"], "score": round(float(score), 4),
-            "source": r["source"]}
+            "source": r["source"], "ref": r.get("ref", r["id"])}
 
 
 # bge-small-en-v1.5 was trained for query->passage search with this prefix on
@@ -98,6 +100,11 @@ CONCEPTS = [
      "anger and wrath; lust, anger and greed are the gates of hell"),
     (r"revenge|hurt me|wronged",
      "forgiveness; one should not return injury for injury"),
+    # "i always want more money" was refused as off-topic: the scope gate
+    # heard finance. Greed is one of the texts' oldest subjects.
+    (r"\bgreed|more money|\bwealth|\brich(es)?\b|never (satisfied|enough)",
+     "greed and covetousness; contentment; desire is never satisfied by "
+     "enjoyment"),
     (r"\blazy|laziness|procrastinat",
      "sloth, sleep and indolence of the mode of ignorance; diligent work"),
 ]
@@ -127,6 +134,72 @@ def _semantic(query: str, k: int, source: str | None = None,
     return _interleave([_search(concept, k, source), hits], k) if concept else hits
 
 
+# --- keyword search -------------------------------------------------------------
+# Dense search knows meaning but not names: "who is Bhishma" with the Gita picked
+# found one Gita chunk in 218 candidates, and Karna's birth (Adi 67, 111) never
+# reached the top 6 for "who is Karna" — every Karna passage is "about" Karna to
+# an embedder. BM25 ranks the passages that actually say the rare word. The two
+# lists are fused by rank (RRF), so neither score scale has to be calibrated
+# against the other, and each hit keeps its cosine as `score`, which every floor
+# downstream (relevance, crossref, the verifier) is measured on.
+STOPWORDS = set("""a about above after again all am an and any are as at be because
+been before being below between both but by can could did do does doing down
+during each few for from further had has have having he her here hers him his how
+i if in into is it its itself just me more most my myself no nor not now of off on
+once only or other our out over own same she should so some such than that the
+their them then there these they this those through to too under until up very
+was we were what when where which while who whom why will with would you your
+tell say says said""".split())
+RRF_K = 60              # the usual constant: rank 1 scores 1/61, rank 30 1/90
+CANDIDATES = 30         # per list, before fusion
+_fts_lock = threading.Lock()
+_fts: sqlite3.Connection | None = None
+
+
+def _fts_db() -> sqlite3.Connection:
+    """The FTS5 index, built from id_map.json on first use (~2s, ~25 MB)."""
+    global _fts
+    with _fts_lock:
+        if _fts is None:
+            path = config.FTS_INDEX
+            fresh = not path.exists()
+            db = sqlite3.connect(str(path), check_same_thread=False)
+            if fresh:
+                db.execute("CREATE VIRTUAL TABLE chunks USING fts5("
+                           "text, source UNINDEXED, tokenize='porter unicode61')")
+                db.executemany("INSERT INTO chunks(rowid, text, source) VALUES (?,?,?)",
+                               ((i, r["text"], r["source"]) for i, r in enumerate(_records)))
+                db.commit()
+            _fts = db
+    return _fts
+
+
+def _keyword(query: str, n: int, source: str | None = None) -> list[int]:
+    """Row positions of the top-n BM25 matches for the query's content words."""
+    words = [w for w in re.findall(r"[a-z]+", query.lower())
+             if len(w) > 2 and w not in STOPWORDS]
+    if not words:
+        return []
+    match = " OR ".join(f'"{w}"' for w in dict.fromkeys(words))
+    sql = "SELECT rowid FROM chunks WHERE chunks MATCH ?"
+    args: tuple = (match,)
+    if source:
+        sql += " AND source = ?"
+        args += (source,)
+    db = _fts_db()
+    with _fts_lock:
+        rows = db.execute(sql + " ORDER BY bm25(chunks) LIMIT ?", args + (n,)).fetchall()
+    return [r[0] for r in rows]
+
+
+def _fuse(*ranked: list[int]) -> list[int]:
+    score: dict[int, float] = {}
+    for lst in ranked:
+        for rank, i in enumerate(lst):
+            score[i] = score.get(i, 0.0) + 1.0 / (RRF_K + rank + 1)
+    return sorted(score, key=lambda i: -score[i])
+
+
 def _search(query: str, k: int, source: str | None = None) -> list[dict]:
     _load()
     # Over-fetch when filtering by source, so the filter can't starve the result
@@ -136,19 +209,23 @@ def _search(query: str, k: int, source: str | None = None) -> list[dict]:
     # returned 6 verses of the 8 asked for on the DEBATE counter-query: the same
     # starvation that once had the model arguing from memory with every sentence
     # withheld. Searching 280 of 17,380 in a flat index costs single-digit ms.
-    fetch = int(k / _share.get(source, 1.0) * 4) if source else k
-    scores, ids = _index.search(embed.encode(QUERY_PREFIX + query),
-                                min(fetch, _index.ntotal))
-    hits, rest = [], []
-    for i, s in zip(ids[0], scores[0]):
-        if i < 0:
-            continue
-        if source and _records[i]["source"] != source:
-            rest.append(_hit(i, s))
-            continue
-        hits.append(_hit(i, s))
-        if len(hits) == k:
-            break
+    want = max(k, CANDIDATES)
+    fetch = int(want / _share.get(source, 1.0) * 4) if source else want
+    qv = embed.encode(QUERY_PREFIX + query)
+    scores, ids = _index.search(qv, min(fetch, _index.ntotal))
+    cos = {int(i): float(s) for i, s in zip(ids[0], scores[0]) if i >= 0}
+    dense = [i for i in cos if not source or _records[i]["source"] == source][:want]
+    rest = [i for i in cos if source and _records[i]["source"] != source]
+    lexical = _keyword(query, want, source)
+    for i in lexical:
+        if i not in cos:                  # a keyword-only hit: its cosine, read back
+            cos[i] = float(_index.reconstruct(i) @ qv[0])
+    # ponytail: no cross-encoder reranker. ms-marco-MiniLM-L-6 over the fused
+    # top 30 moved hit@6 0, precision 0 and cost 0.8-1.5s a search on laptop
+    # CPU (eval --no-llm, Dec 2026). Revisit with a reranker trained on
+    # scripture-like text, not web search.
+    hits = [_hit(i, cos[i]) for i in _fuse(dense, lexical)[:k]]
+    rest = [_hit(i, cos[i]) for i in rest]
     # The picked text is respected unless it barely speaks to the question:
     # "who is Bhishma" with the picker on the Gita found 1 Gita chunk in 218
     # candidates — the Mahabharata holds hundreds of Bhishma passages. Only then
@@ -260,22 +337,57 @@ def _lesson_chunks(source: str, unit: int | str) -> list[dict]:
     return sorted(units, key=_lesson_order)
 
 
+def locate(topic: str) -> tuple[str, int | str, int] | None:
+    """Where a lesson on a topic should start: (source, chapter or parva, position).
+
+    "teach me about Karna" names no chapter; the lesson opens at the passage
+    that best matches the topic and walks on from there in the text's own order.
+    A purport stands for its verse, and a later chunk of a long section for the
+    section's first, so the lesson never starts mid-commentary or mid-section.
+    """
+    _load()
+    hits = _semantic(topic, 3, None, concepts(topic))
+    if not hits:
+        return None
+    rec = _by_id[re.sub(r"_p\d+$", "", hits[0]["verse_id"])]
+    unit = rec.get("chapter") if rec["source"] == "Gita" else rec.get("parva")
+    units = _lesson_chunks(rec["source"], unit)
+    key = _lesson_order(rec)[0]
+    start = next((i for i, u in enumerate(units) if _lesson_order(u)[0] == key), 0)
+    return rec["source"], unit, start
+
+
+def _balanced(query: str, k: int, concept: str) -> list[dict]:
+    """Both texts, the Gita first. With no text named, a life question searched
+    across the whole corpus is mostly answered by the Mahabharata, which is 88%
+    of it: "should i cheat in my exam" got five Anusasana duty lists and one
+    Gita verse, and the model recited the lists. The Gita is the teaching; the
+    Mahabharata passages that rank on their own merit, and crossref's
+    illustrations, still come in alongside it."""
+    return _interleave([_semantic(query, k, "Gita", concept),
+                        _semantic(query, k, None, concept)], k)
+
+
 def search(query: str, mode: str = "COUNSEL", state: dict | None = None) -> list[dict]:
-    """-> [{verse_id, text, score, source}]  (contract: arch doc 8)"""
+    """-> [{verse_id, text, score, source}]  (contract: arch doc 8)
+
+    state["scope"] is the text to search (route() sets it, None for both); a
+    caller without it may pass state["source"] as the picked text.
+    """
     state = state or {}
-    source = state.get("source")
+    source = state.get("scope", state.get("source"))
     mode = (mode or "COUNSEL").upper()
 
     if mode == "TEACH":
         # Sequential walk through the chapter or parva — no embedding search.
         unit = state.get("chapter")
-        units = _lesson_chunks(source or "Gita", unit) if unit else []
+        units = _lesson_chunks(state.get("source") or "Gita", unit) if unit else []
         if units:
             pos = int(state.get("position", 0))
             window = units[pos:pos + config.TEACH_WINDOW]
             if window:
                 return [{"verse_id": r["id"], "text": r["text"], "score": 1.0,
-                         "source": r["source"]}
+                         "source": r["source"], "ref": r.get("ref", r["id"])}
                         for v in window for r in [v, *_purports(v["id"])]]
 
     # Every path below is a search, so every path below can find nothing worth
@@ -314,7 +426,9 @@ def search(query: str, mode: str = "COUNSEL", state: dict | None = None) -> list
         # X" proved to be a reordering of X (1-2 of 6 verses were new), because
         # the embedder scores the topic and ignores the prefix. Asking for the
         # refutation turns up 2-5 verses the plain query never sees.
-        sides = [_semantic(q, config.DEBATE_TOP_K, source, concept) for q in
+        side = ((lambda q: _semantic(q, config.DEBATE_TOP_K, source, concept)) if source
+                else (lambda q: _balanced(q, config.DEBATE_TOP_K, concept)))
+        sides = [side(q) for q in
                  (query, f"the scriptural answer refuting the claim that {query}")]
         # Round-robin, so the cap cannot leave one side unrepresented.
         return _interleave(sides, config.DEBATE_TOP_K)
@@ -323,7 +437,9 @@ def search(query: str, mode: str = "COUNSEL", state: dict | None = None) -> list
     # picked. It used to ignore the picker and search both: with the Gita
     # picked, "should i cheat in my exam" got five Mahabharata duty lists and
     # one Gita verse, and the model recited the lists.
-    return _semantic(query, config.TOP_K, source, concept)
+    if source:
+        return _semantic(query, config.TOP_K, source, concept)
+    return _balanced(query, config.TOP_K, concept)
 
 
 if __name__ == "__main__":

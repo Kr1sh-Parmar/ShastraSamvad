@@ -1,6 +1,7 @@
 """FastAPI orchestrator: the async loop tying the stages together (arch doc 4.10)."""
 import asyncio
 import json
+import time
 import traceback
 import uuid
 from collections import OrderedDict
@@ -62,29 +63,6 @@ async def health():
         "crossref": config.CROSSREF_MAP.exists(),
         "vad": config.VAD_USE_SILERO,
     }
-
-
-@app.get("/texts")
-async def texts():
-    """Chapter / parva list for the pickers."""
-    out: dict[str, dict] = {}
-    for r in retriever.all_records():
-        src = out.setdefault(r["source"], {"source": r["source"], "chapters": {}})
-        if r["source"] == "Gita":
-            key, order = r.get("chapter"), r.get("chapter")
-        else:
-            # By book number, not alphabetically: a reader picks the Adi Parva
-            # to start at the beginning, and sorting by name opens with Adi,
-            # Anusasana, Asramavasika — books 1, 13 and 15.
-            key, order = r.get("parva"), r.get("book")
-        if key is not None:
-            src["chapters"].setdefault(key, order)
-    return [
-        {"source": s["source"],
-         "chapters": [c for c, _ in sorted(s["chapters"].items(),
-                                           key=lambda kv: (kv[1] is None, kv[1]))]}
-        for s in out.values()
-    ]
 
 
 @app.get("/verse/{verse_id}")
@@ -208,32 +186,67 @@ async def _run_turn(ws: WebSocket, msg: dict, state: dict) -> None:
     query = (msg.get("text") or "").strip()
     if not query:
         return
+    t0 = time.perf_counter()
+    log = {"query": query, "t": {}}
+    try:
+        await _turn(ws, msg, state, query, log, t0)
+    finally:
+        log["t"]["total"] = round(time.perf_counter() - t0, 3)
+        _log_turn(log)
 
-    state["source"] = msg.get("source") or state.get("source")
-    state["chapter"] = _unit(msg.get("chapter")) or state.get("chapter")
-    state["forced_mode"] = msg.get("mode") if msg.get("mode") != "AUTO" else None
+
+def _log_turn(row: dict) -> None:
+    """One JSON line per turn, so real use can become eval rows. Never fails a turn."""
+    if not config.TURN_LOG:
+        return
+    try:
+        config.TURN_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with config.TURN_LOG.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+async def _turn(ws: WebSocket, msg: dict, state: dict, query: str, log: dict,
+                t0: float) -> None:
+    def mark(stage: str) -> None:
+        log["t"][stage] = round(time.perf_counter() - t0, 3)
+
+    # The Guru picks the text, the lesson and the mode (dialogue_manager.route).
+    # A client may still name a lesson unit or force a mode — the eval and old
+    # kiosks do — but the kiosk no longer asks the student to.
+    if msg.get("chapter"):
+        state["source"] = msg.get("source") or state.get("source")
+        state["chapter"] = _unit(msg.get("chapter"))
+    state["forced_mode"] = msg.get("mode") if msg.get("mode") not in (None, "AUTO") else None
 
     routed = dialogue_manager.route(query, state)
-    mode, state = routed["mode"], routed["state"]
+    mode, state, search = routed["mode"], routed["state"], routed["search"]
+    log["mode"], log["search"] = mode, search
+    mark("route")
     await ws.send_json({"type": "mode", "mode": mode})
 
     refusal = dialogue_manager.screen(query, mode)
     if refusal:
+        log["refused"] = True
         await ws.send_json({"type": "verses", "items": []})
         await _send_sentence(ws, refusal, [])
         await ws.send_json({"type": "citations", "ids": []})
         await ws.send_json({"type": "done", "refused": True})
         return
 
-    verses = await asyncio.to_thread(retriever.search, query, mode, state)
+    verses = await asyncio.to_thread(retriever.search, search, mode, state)
     # An illustration must earn its place against the question, as the weakest
     # retrieved verse did. A lesson's verses are not scored, so it is exempt.
     lesson = mode == "TEACH" and verses and verses[0]["score"] == 1.0
     verses += await asyncio.to_thread(
         crossref.expand, [v["verse_id"] for v in verses], 2,
-        None if lesson else query, min((v["score"] for v in verses), default=0.0)
+        None if lesson else search, min((v["score"] for v in verses), default=0.0)
     )
+    log["verses"] = [v["verse_id"] for v in verses]
+    mark("retrieve")
     await ws.send_json({"type": "verses", "items": verses})
+    await ws.send_json(_route_message(mode, verses, lesson))
 
     if mode == "TEACH" and verses:
         state["current_verse_text"] = verses[0]["text"]
@@ -247,7 +260,8 @@ async def _run_turn(ws: WebSocket, msg: dict, state: dict) -> None:
     prompt = prompt_builder.build(mode, verses, state["history"], query, state)
 
     # Spoken before the model starts, so it also lands as the first words.
-    spoken, cited = [], []
+    spoken, cited, withheld = [], [], []
+    log["spoken"], log["withheld"] = spoken, withheld
     framing = dialogue_manager.violence_context(query, mode)
     if framing:
         await _send_sentence(ws, framing, [])
@@ -262,14 +276,16 @@ async def _run_turn(ws: WebSocket, msg: dict, state: dict) -> None:
         buffer += token
         done, buffer = citation_verifier.split_stream(buffer)
         for sentence in done:
-            await _emit_sentence(ws, sentence, verses, spoken, cited)
+            await _emit_sentence(ws, sentence, verses, spoken, cited, withheld)
+            if spoken and "first" not in log["t"]:
+                mark("first")
 
     # Whatever is left is only a sentence if the model finished it. Hitting
     # MAX_TOKENS mid-clause used to speak the stump — "Arjuna's attachment was
     # rooted in his concern both for" — which the verifier happily passed,
     # because a truncated true statement is still true.
     if buffer.strip().endswith((".", "!", "?", '."', ".'", '!"', '?"')):
-        await _emit_sentence(ws, buffer, verses, spoken, cited)
+        await _emit_sentence(ws, buffer, verses, spoken, cited, withheld)
 
     if not spoken:
         await _send_sentence(ws, config.NO_BASIS_MESSAGE, [])
@@ -281,10 +297,27 @@ async def _run_turn(ws: WebSocket, msg: dict, state: dict) -> None:
     await ws.send_json({"type": "done"})
 
 
+def _route_message(mode: str, verses: list[dict], lesson: bool) -> dict:
+    """What the Guru chose, for the tag under its answer: the mode, the text
+    most of the top passages come from ("both" when they split evenly), and
+    for a lesson where it stands — "verses 3 to 4 of chapter 2"."""
+    top = [v["source"] for v in verses if not v.get("illustrates")][:config.TOP_K]
+    counts = {s: top.count(s) for s in set(top)}
+    source = None
+    if counts:
+        best = max(counts, key=counts.get)
+        source = "both" if list(counts.values()).count(counts[best]) > 1 else best
+    return {"type": "route", "mode": mode, "source": source,
+            "lesson": prompt_builder._span(verses) if lesson else None}
+
+
 async def _emit_sentence(ws: WebSocket, sentence: str, verses: list[dict],
-                         spoken: list[str], cited: list[str]) -> None:
+                         spoken: list[str], cited: list[str],
+                         withheld: list | None = None) -> None:
     result = await asyncio.to_thread(citation_verifier.check, sentence, verses)
     if not result["ok"]:
+        if withheld is not None:
+            withheld.append(result["reason"])
         await ws.send_json({"type": "withheld", "text": sentence.strip(),
                             "reason": result["reason"]})
         return
@@ -348,6 +381,16 @@ async def chat(ws: WebSocket):
                 if turn and not turn.done():
                     turn.cancel()
                 await ws.send_json({"type": "interrupted"})
+                continue
+            # "New conversation": forget the lesson, the topic and the history.
+            # The state is cleared in place, so a turn still winding down
+            # cannot write into a fresh dict nobody reads.
+            if msg.get("type") == "reset":
+                if turn and not turn.done():
+                    turn.cancel()
+                state.clear()
+                state.update(dialogue_manager.new_state())
+                await ws.send_json({"type": "reset"})
                 continue
             if msg.get("type") == "ask":
                 if turn and not turn.done():

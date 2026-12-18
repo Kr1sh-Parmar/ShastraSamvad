@@ -4,7 +4,10 @@ An offline, scripture-grounded Guru–Shishya conversational device.
 
 ## What it does
 
-A student asks a question — by typing or speaking. The system retrieves the
+A student asks a question — by typing or speaking — and never has to pick a
+book, a chapter or a mode: the Guru decides whether to counsel, teach, answer
+or debate, which text to draw on, and where a lesson starts ("teach me about
+Karna"), and follows the conversation ("who was his mother?"). The system retrieves the
 verses of the Bhagavad Gita and Mahabharata most relevant to the question,
 builds a prompt that hands those verses to a small local language model, and
 streams back an answer as the Guru's voice. Before any sentence is spoken, it
@@ -26,13 +29,16 @@ Seven stages, one turn at a time:
  [1] STT               faster-whisper (dev) / whisper.cpp (device)
         |
         v
- [2] Dialogue routing   rule phrases, then embedding similarity to
-        |               per-mode example centroids -> TEACH / DOUBT /
-        |               DEBATE / COUNSEL  (+ harm-screen guardrail)
+ [2] Dialogue routing   rule phrases, then nearest labelled examples
+        |               (backend/modes.json) -> TEACH / DOUBT / DEBATE /
+        |               COUNSEL; lessons parsed from the words; follow-ups
+        |               searched with their topic; which text to search
+        |               (+ harm-screen guardrail)
         v
- [3] Verse retrieval    FAISS flat index, ~16.5k chunks, per-mode
+ [3] Verse retrieval    dense (FAISS flat, bge-small) + keyword (SQLite
+        |               FTS5 BM25) fused by rank, ~16.5k chunks, per-mode
         |               strategy (sequential / anchored / two-sided /
-        |               broad)
+        |               Gita-first for counsel)
         v
  [4] Prompt building    persona + rules + mode instruction + the
         |               retrieved verses, as a system/user pair
@@ -116,7 +122,7 @@ themselves — see `scripts/00_fetch_mahabharata.py` and
 | Target | LLM | STT | VAD | Status |
 |---|---|---|---|---|
 | Laptop (dev/demo) | Ollama (`phi4-mini`) | faster-whisper | browser RMS (client-side) | working |
-| Jetson Orin Nano (8GB Developer Kit) | llama-cpp-python, GGUF, `LLM_GPU_LAYERS` for CUDA offload | whisper.cpp | Silero VAD (`backend/vad.py`) | backends implemented, not yet run on real hardware |
+| Jetson Orin Nano (8GB Developer Kit) | llama-cpp-python, GGUF, `LLM_GPU_LAYERS` for CUDA offload | whisper.cpp | Silero VAD (`backend/vad.py`) | backends run on laptop CPU; not yet run on the board |
 
 The Jetson Orin Nano is the only embedded target for this project.
 
@@ -264,7 +270,7 @@ nowhere else." Highlights:
 | `CROSSREF_MIN_SCORE` | 0.80 | hand-sampled cutoff; below it, links are mostly noise |
 | `TEMPERATURE` | 0.3 | LLM sampling |
 | `CITED_MIN_SIM` | 0.60 | floor: a sentence vs. the verse it explicitly cited |
-| `CITATION_MIN_SIM` | 0.65 | floor: an uncited sentence vs. its best-matching retrieved verse |
+| `CITATION_MIN_SIM` | 0.70 | floor: an uncited sentence vs. its best-matching retrieved verse |
 | `NLI_CONTRADICTION_MAX` | 0.90 | ceiling: contradiction probability before a sentence is rejected |
 | `LLM_MODEL_PATH` | `models/phi4-mini-q4.gguf` | GGUF path for the llama-cpp-python backend |
 | `WHISPER_CPP_MODEL_PATH` | `models/ggml-base.en.bin` | whisper.cpp model path |
@@ -272,6 +278,22 @@ nowhere else." Highlights:
 `EMBEDDED_MODE` (default `False`) is the master flag: setting it to `True`
 overrides `LLM_USE_OLLAMA`, `STT_USE_WHISPER_CPP`, and `VAD_USE_SILERO` to
 their embedded-appropriate values in one place, at the bottom of the file.
+`SHASTRA_GPU_LAYERS` overrides `LLM_GPU_LAYERS` from the environment (`-1` =
+all layers on the Jetson's GPU), so on-device tuning needs no code change.
+
+`TURN_LOG` (`data/logs/turns.jsonl`) gets one JSON line per turn: the
+question, the query actually searched, mode, verses, spoken and withheld
+sentences with reasons, and stage timings. A turn routed or answered badly
+there becomes a new row in `scripts/eval_questions.json`, or a new example in
+`backend/modes.json`.
+
+## Measuring
+
+`python scripts/08_eval_guru.py out.json` runs ~60 questions through the real
+turn (Ollama needed, the server not) and scores relevance, grounding, ethics,
+refusals, mode, source, hit@6 on expected verses, withheld rate and latency.
+Follow-up rows continue their parent's conversation. `--no-llm` scores only
+routing and retrieval, in seconds; `--only teach_,fu_` runs a subset.
 
 ## Desktop app
 
@@ -284,8 +306,10 @@ Shastra Samvad is a fully local desktop app built on Electron.
   it runs fullscreen for the Jetson touchscreen.
 - **`frontend/kiosk.html`** is the UI, served by the backend at `GET /`, so the
   page and the API share one origin and no CORS is needed. It provides
-  WebSocket chat, source/chapter pickers, streaming sentences, a citation
-  panel, push-to-talk and RMS-loudness barge-in.
+  WebSocket chat with no pickers (the Guru's choice shows as a tag under each
+  answer — tap it for why), starter questions, streaming sentences, a
+  citation panel with readable references, "new conversation", a text-size
+  setting, push-to-talk and RMS-loudness barge-in.
 - `SHASTRA_EMBEDDED=1` switches the backend to the embedded backends
   (`EMBEDDED_MODE` in `backend/config.py`). Electron sets it by default on
   Linux; on Windows set it yourself to test the Jetson path.
@@ -317,10 +341,11 @@ Shastra Samvad is a fully local desktop app built on Electron.
 - Sentence-by-sentence streaming with per-sentence audio via Piper, or
   browser `speechSynthesis` fallback.
 - Barge-in (client-side RMS) and mid-turn interrupt.
-- Dual backends, implemented and unit-tested for import/wiring, but not yet
-  run end-to-end on real embedded hardware: `llm.py` (llama-cpp-python),
-  `stt.py` (whisper.cpp), `vad.py` (Silero VAD) plus the `/mic` WebSocket
-  endpoint for server-side barge-in/endpointing on a kiosk build.
+- Dual backends: `llm.py` (llama-cpp-python), `stt.py` (whisper.cpp),
+  `vad.py` (Silero VAD) plus the `/mic` WebSocket endpoint for server-side
+  barge-in/endpointing. Run end to end on laptop CPU (first token 17s for a
+  1550-token prompt, 12.6 tok/s; whisper.cpp 0.9s for ~4s of speech), not yet
+  on the Jetson itself.
 - `frontend/kiosk.html`, a standalone touchscreen-ready frontend requiring no
   Node.js dev server.
 
@@ -333,17 +358,18 @@ Shastra Samvad is a fully local desktop app built on Electron.
   English translation is a feasible addition (the source data already
   carries verse-level structure); full Sanskrit speech input/output is not
   practical with the current STT/TTS models, which are English-only.
-- **The `/mic` endpoint's transcription step needs a WAV header.** It
-  concatenates raw PCM16LE chunks and passes them to `stt.transcribe()`,
-  which expects an encoded container (webm/ogg/wav) and decodes via PyAV —
-  as written, the raw PCM will fail to decode. This needs either a minimal
-  WAV header wrapped around the buffer before transcription, or a dedicated
-  raw-PCM decode path.
-- **No end-to-end testing on actual embedded hardware yet.** The
-  llama-cpp-python, whisper.cpp, and Silero VAD backends are implemented and
-  gated behind config flags, but have not been run on the Jetson Orin Nano
-  or any other board — memory and latency numbers in this README and in
-  `config.py` are measured/estimated, not device-verified.
+- **No run on the Jetson Orin Nano yet.** The embedded backends run on
+  laptop CPU; memory and latency numbers in this README and in `config.py`
+  are laptop-measured or estimated, not device-verified. Bring-up: set
+  `SHASTRA_EMBEDDED=1`, try `SHASTRA_GPU_LAYERS=-1`, then run
+  `scripts/06_measure_turns.py` and `scripts/08_eval_guru.py` on the board.
+- **The verifier checks support, not facts.** A sentence close enough to a
+  retrieved passage passes even when a detail is wrong — "Kunti, the daughter
+  of King Pandu" (she was his wife) was spoken against the Udyoga Parva
+  passage on Karna's birth.
+- **About half of generated sentences are still withheld**, mostly uncited
+  general remarks. The answer the student hears is grounded; it is shorter
+  than what the model wrote.
 
 ## Team
 
